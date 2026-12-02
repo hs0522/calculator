@@ -198,6 +198,166 @@ def is_position_visible(
 
 
 # ---------------------------------------------------------------------------
+# 화면 작업 영역(작업표시줄 제외)과 가장자리 자석
+# ---------------------------------------------------------------------------
+
+# 창을 화면 가장자리에서 이만큼(px) 안으로 끌어오면 딱 붙인다.
+SNAP_PX = 14
+# 창을 끌다 손을 뗀 뒤 이만큼 기다렸다가 자석을 적용한다.
+SNAP_SETTLE_SECONDS = 0.12
+# 끌고 있는 동안에는 자석을 미루고, 손을 뗀 뒤에 붙인다(최대 이만큼만 다시 확인).
+SNAP_SETTLE_RETRIES = 8
+
+MONITOR_DEFAULTTONEAREST = 2
+VK_LBUTTON = 0x01
+
+_MONITOR_CTX = None
+
+
+def _monitor_context():
+    """GetMonitorInfoW 를 64비트에서도 안전하게 부를 수 있게 준비한다.
+
+    ctypes 의 기본 restype 은 32비트 int 라서 HMONITOR(포인터)가 잘린다. 클립보드에서
+    같은 실수를 했기 때문에(핸들이 잘려 조용히 실패) 모니터 핸들에도 서명을 붙인다.
+    """
+    global _MONITOR_CTX
+    if _MONITOR_CTX is not None:
+        return _MONITOR_CTX or None
+    if sys.platform != "win32":
+        _MONITOR_CTX = ()
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", wintypes.LONG),
+                ("top", wintypes.LONG),
+                ("right", wintypes.LONG),
+                ("bottom", wintypes.LONG),
+            ]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", RECT),
+                ("rcWork", RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        user32 = ctypes.WinDLL("user32")
+        user32.MonitorFromRect.argtypes = [ctypes.POINTER(RECT), wintypes.DWORD]
+        user32.MonitorFromRect.restype = ctypes.c_void_p
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFO)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        user32.GetCursorPos.restype = wintypes.BOOL
+        _MONITOR_CTX = (ctypes, wintypes, RECT, MONITORINFO, user32)
+    except Exception:
+        _MONITOR_CTX = ()
+    return _MONITOR_CTX or None
+
+
+def work_area_rect(x=None, y=None, width=DEFAULT_SIZE[0], height=DEFAULT_SIZE[1]):
+    """창이 놓인 모니터의 작업 영역 (left, top, right, bottom).
+
+    작업표시줄을 뺀 영역(rcWork)이라, 이 안에 창을 가두면 작업표시줄을 덮거나
+    화면 밖으로 나가지 않는다. 윈도우가 아니거나 ctypes 호출이 실패하면 None.
+    (x, y)를 주지 않으면 마우스 커서가 있는 모니터를 쓴다.
+    """
+    ctx = _monitor_context()
+    if ctx is None:
+        return None
+    ctypes, _wintypes, RECT, MONITORINFO, user32 = ctx
+    try:
+        handle = None
+        xi, yi = _as_screen_int(x), _as_screen_int(y)
+        if xi is not None and yi is not None:
+            probed = RECT(xi, yi, xi + int(width or 0), yi + int(height or 0))
+            handle = user32.MonitorFromRect(ctypes.byref(probed), MONITOR_DEFAULTTONEAREST)
+        if not handle:
+            point = _wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(point))
+            handle = user32.MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
+        if not handle:
+            return None
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(handle, ctypes.byref(info)):
+            return None
+        work = info.rcWork
+        left, top, right, bottom = int(work.left), int(work.top), int(work.right), int(work.bottom)
+    except Exception:
+        return None
+    if right <= left or bottom <= top:
+        return None
+    return (left, top, right, bottom)
+
+
+def clamp_and_snap_position(x, y, width, height, work_rect, snap_px=SNAP_PX):
+    """창 좌표를 작업 영역 안으로 고정하고, 가장자리 snap_px 이내면 딱 붙인다.
+
+    - 클램프: x 는 [left, right - w], y 는 [top, bottom - h] 를 절대 벗어나지 않는다.
+      (작업표시줄 위로도, 화면 위·좌·우·아래 밖으로도 못 나간다)
+    - 자석: 클램프한 뒤 창의 왼쪽/오른쪽/위/아래가 가장자리에서 snap_px 이내면
+      그 가장자리에 정확히 붙인다. snap_px=0 이면 클램프만 한다.
+
+    창이 작업 영역보다 크면 왼쪽·위쪽에 맞춘다. work_rect 를 모르면 그대로 돌려준다.
+    """
+    xi, yi = _as_screen_int(x), _as_screen_int(y)
+    if xi is None or yi is None:
+        return x, y
+    if work_rect is None:
+        return xi, yi
+    try:
+        left, top, right, bottom = (int(v) for v in work_rect)
+    except (TypeError, ValueError):
+        return xi, yi
+    if right <= left or bottom <= top:
+        return xi, yi
+
+    w = max(1, _as_screen_int(width) or 1)
+    h = max(1, _as_screen_int(height) or 1)
+    max_x = max(left, right - w)
+    max_y = max(top, bottom - h)
+
+    nx = min(max(xi, left), max_x)
+    ny = min(max(yi, top), max_y)
+
+    snap = max(0, _as_screen_int(snap_px) or 0)
+    if snap:
+        if 0 <= nx - left <= snap:
+            nx = left
+        elif 0 <= right - (nx + w) <= snap:
+            nx = max_x
+        if 0 <= ny - top <= snap:
+            ny = top
+        elif 0 <= bottom - (ny + h) <= snap:
+            ny = max_y
+    return nx, ny
+
+
+def pointer_drag_active() -> bool:
+    """마우스 왼쪽 버튼이 눌려 있는지(창을 끄는 중인지). 비윈도우면 False.
+
+    pywebview 는 창을 끄는 동안에도 moved 이벤트를 계속 보낸다. 그때마다 창을 옮기면
+    윈도우의 끌기 루프와 부딪혀 화면이 떨리므로, 끄는 동안에는 화면 밖 이탈만 막고
+    자석은 손을 뗀 뒤에 적용한다.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
 # 클립보드
 # ---------------------------------------------------------------------------
 
@@ -433,6 +593,9 @@ def check_update(timeout: float = 5.0) -> dict:
 class Widget:
     def __init__(self) -> None:
         self.window = None
+        self._snapping = False  # 우리가 옮긴 결과로 다시 들어온 moved 이벤트인지
+        self._snap_lock = threading.Lock()
+        self._snap_timer = None
         state = load_state()
         self.always_on_top = bool(state.get("always_on_top", True))
         self.x, self.y = self._restore_position(state)
@@ -450,15 +613,117 @@ class Widget:
         return None, None
 
     # 창 위치 기억 -----------------------------------------------------
+    def _window_size(self) -> tuple:
+        """지금 창 크기. 읽지 못하면 기본 크기를 쓴다(오른쪽·아래 가장자리 계산용)."""
+        window = self.window
+        if window is not None:
+            try:
+                w, h = int(window.width), int(window.height)
+                if w > 0 and h > 0:
+                    return w, h
+            except Exception:
+                pass
+        return DEFAULT_SIZE
+
+    @staticmethod
+    def _work_rect(x, y, w, h):
+        """창이 놓인 모니터의 작업 영역. 모르는 환경에서는 가상 화면으로 대신한다."""
+        rect = work_area_rect(x, y, w, h)
+        if rect is None:
+            rect = virtual_screen_rect()
+        return rect
+
+    def _move_window(self, nx, ny) -> bool:
+        """보정된 좌표로 창을 즉시 옮긴다(동시에 여러 번 옮기지 않는다)."""
+        window = self.window
+        move = getattr(window, "move", None) if window is not None else None
+        if move is None:
+            return False
+        lock = self._snap_lock
+        if not lock.acquire(blocking=False):
+            return False
+        try:
+            self._snapping = True
+            move(int(nx), int(ny))
+        except Exception:
+            return False
+        finally:
+            self._snapping = False
+            lock.release()
+        return True
+
+    def _schedule_settle_snap(self, attempt: int = 0) -> None:
+        timer = self._snap_timer
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        timer = threading.Timer(SNAP_SETTLE_SECONDS, self._settle_snap, args=(attempt,))
+        timer.daemon = True
+        self._snap_timer = timer
+        timer.start()
+
+    def _settle_snap(self, attempt: int = 0) -> None:
+        """창을 끌다 손을 뗀 뒤, 가장자리에 가까우면 자석처럼 딱 붙인다."""
+        self._snap_timer = None
+        if self._snapping:
+            return
+        if pointer_drag_active():
+            if attempt < SNAP_SETTLE_RETRIES:  # 아직 끌고 있다
+                self._schedule_settle_snap(attempt + 1)
+            return
+        window = self.window
+        if window is None:
+            return
+        try:
+            x, y = _as_screen_int(window.x), _as_screen_int(window.y)
+        except Exception:
+            return
+        if x is None or y is None or x <= MINIMIZED_COORD or y <= MINIMIZED_COORD:
+            return
+        w, h = self._window_size()
+        rect = self._work_rect(x, y, w, h)
+        if rect is None:
+            return
+        nx, ny = clamp_and_snap_position(x, y, w, h, rect, SNAP_PX)
+        if (nx, ny) == (x, y):
+            return
+        self._move_window(nx, ny)
+        self.x, self.y = nx, ny
+        save_state(x=nx, y=ny)
+
     def on_moved(self, *args) -> None:
-        """창을 옮기면 위치를 저장한다(화면 밖 좌표는 저장하지 않는다)."""
+        """창을 옮기면 화면 안으로 고정하고(가장자리 자석) 위치를 저장한다."""
         if len(args) < 2:
             return
+        if self._snapping:
+            return  # 우리가 옮긴 결과로 다시 들어온 이벤트
         x, y = _as_screen_int(args[0]), _as_screen_int(args[1])
-        if not is_position_visible(x, y):
+        if x is None or y is None:
             return
-        self.x, self.y = x, y
-        save_state(x=x, y=y)
+        if x <= MINIMIZED_COORD or y <= MINIMIZED_COORD:
+            return  # 최소화 좌표는 무시한다
+
+        w, h = self._window_size()
+        rect = self._work_rect(x, y, w, h)
+        dragging = pointer_drag_active()
+        if rect is None:
+            # 화면 정보를 모르는 환경(비윈도우 개발·테스트)에서는 화면 밖 좌표만 버린다.
+            if not is_position_visible(x, y, w, h):
+                return
+            nx, ny = x, y
+        else:
+            # 끄는 동안에는 화면 밖으로 못 나가게만 하고(클램프),
+            # 손을 뗀 뒤에 자석으로 가장자리에 붙인다.
+            nx, ny = clamp_and_snap_position(x, y, w, h, rect, 0 if dragging else SNAP_PX)
+
+        if (nx, ny) != (x, y):
+            self._move_window(nx, ny)
+        self.x, self.y = nx, ny
+        save_state(x=nx, y=ny)
+        if dragging:
+            self._schedule_settle_snap()
 
     def on_closing(self, *_args) -> None:
         """닫기 직전 위치를 한 번 더 저장한다(최소화 상태 좌표는 버린다)."""
@@ -470,7 +735,14 @@ class Widget:
         except Exception:
             return
         x, y = _as_screen_int(x), _as_screen_int(y)
-        if not is_position_visible(x, y):
+        if x is None or y is None or x <= MINIMIZED_COORD or y <= MINIMIZED_COORD:
+            return
+        w, h = self._window_size()
+        rect = self._work_rect(x, y, w, h)
+        if rect is not None:
+            # 다음에 열 때도 가장자리에 딱 붙은 자리에서 열리게 보정해서 저장한다.
+            x, y = clamp_and_snap_position(x, y, w, h, rect, SNAP_PX)
+        elif not is_position_visible(x, y, w, h):
             return
         self.x, self.y = x, y
         save_state(x=x, y=y)
@@ -503,6 +775,11 @@ class Widget:
         if not is_position_visible(self.x, self.y):
             self.x, self.y = None, None
         if self.x is not None and self.y is not None:
+            # 저장된 자리가 가장자리에서 몇 px 떨어져 있으면 붙여서 연다.
+            w, h = DEFAULT_SIZE
+            rect = self._work_rect(self.x, self.y, w, h)
+            if rect is not None:
+                self.x, self.y = clamp_and_snap_position(self.x, self.y, w, h, rect, SNAP_PX)
             kwargs.update(x=self.x, y=self.y)
 
         self.window = webview.create_window(
@@ -699,6 +976,13 @@ def selftest(strict: bool = False) -> int:
             and is_position_visible(1900, 100, screen=(0, 0, 1920, 1080)) is False
             and is_position_visible(4000, 100, screen=(0, 0, 1920, 1080)) is False
             and is_position_visible(-1800, 100, screen=(-1920, 0, 1920, 1080)) is True
+        ),
+        # 창을 작업 영역 밖으로 못 나가게 고정하고, 가장자리 14px 이내면 딱 붙인다.
+        "화면 밖 이탈 방지·자석": (
+            clamp_and_snap_position(-50, -30, 342, 478, (0, 0, 1920, 1040)) == (0, 0)
+            and clamp_and_snap_position(1700, 900, 342, 478, (0, 0, 1920, 1040)) == (1578, 562)
+            and clamp_and_snap_position(10, 300, 342, 478, (0, 0, 1920, 1040)) == (0, 300)
+            and clamp_and_snap_position(100, 200, 342, 478, (0, 0, 1920, 1040)) == (100, 200)
         ),
         # index.html 이 window.pywebview.api 로 부르는 이름과 Api 메서드가 모두 맞는지 확인한다.
         "JS 브리지 메서드": all(
