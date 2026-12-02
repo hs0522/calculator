@@ -116,6 +116,88 @@ def save_state(**values) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 창 위치 검증 (화면 밖 좌표 저장·복원 방지)
+# ---------------------------------------------------------------------------
+
+# 윈도우는 창을 최소화하면 좌표를 (-32000, -32000) 으로 보고한다. 이런 값이나
+# 연결이 끊긴 보조 모니터의 좌표를 state.json 에 남겨 두면 다음 실행 때 창이
+# 보이지 않는 곳에 열려 프로그램을 쓸 수 없다(v1.0.4까지의 버그).
+MINIMIZED_COORD = -10000
+MIN_VISIBLE_PX = 80  # 창이 모니터 안에 최소 이만큼은 보여야 한다
+
+# GetSystemMetrics 지수: 연결된 모든 모니터를 감싼 가상 화면 영역
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
+
+
+def _as_screen_int(value):
+    """창 좌표를 int 로 정규화한다. 숫자가 아니면 None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return int(round(value))
+    except (OverflowError, ValueError):
+        return None
+
+
+def virtual_screen_rect():
+    """연결된 모든 모니터를 감싼 가상 화면 (left, top, right, bottom).
+
+    윈도우가 아니거나 ctypes 호출이 실패하면 None(화면 정보 없음)을 돌려준다.
+    보조 모니터를 뽑으면 그 영역이 빠지므로, 그곳에 있던 창 좌표는 화면 밖이 된다.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        left = int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+        top = int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
+        width = int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+        height = int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+    except Exception:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return (left, top, left + width, top + height)
+
+
+def is_position_visible(
+    x,
+    y,
+    width: int = DEFAULT_SIZE[0],
+    height: int = DEFAULT_SIZE[1],
+    screen=None,
+    min_visible: int = MIN_VISIBLE_PX,
+) -> bool:
+    """창을 (x, y) 에 열었을 때 모니터 안에 min_visible 만큼은 보이는지.
+
+    screen 을 주지 않으면 현재 윈도우의 가상 화면을 쓴다. 화면 정보를 알 수 없는
+    환경(윈도우가 아닌 개발·테스트 환경, ctypes 실패)에서는 최소화 좌표만 거른다.
+    """
+    x, y = _as_screen_int(x), _as_screen_int(y)
+    if x is None or y is None:
+        return False
+    if x <= MINIMIZED_COORD or y <= MINIMIZED_COORD:
+        return False
+
+    rect = virtual_screen_rect() if screen is None else screen
+    if rect is None:
+        return True
+    try:
+        left, top, right, bottom = (int(v) for v in rect)
+    except (TypeError, ValueError):
+        return True
+
+    overlap_x = min(x + int(width), right) - max(x, left)
+    overlap_y = min(y + int(height), bottom) - max(y, top)
+    return overlap_x >= int(min_visible) and overlap_y >= int(min_visible)
+
+
+# ---------------------------------------------------------------------------
 # 클립보드
 # ---------------------------------------------------------------------------
 
@@ -353,18 +435,33 @@ class Widget:
         self.window = None
         state = load_state()
         self.always_on_top = bool(state.get("always_on_top", True))
-        self.x = state.get("x")
-        self.y = state.get("y")
+        self.x, self.y = self._restore_position(state)
+
+    @staticmethod
+    def _restore_position(state: dict) -> tuple:
+        """저장된 좌표를 지금 화면에 비춰 본다.
+
+        화면 안에 충분히 보이면 그대로 쓰고, 최소화 좌표이거나 연결이 끊긴
+        모니터의 좌표면 버린다. 그러면 창이 기본 위치(화면 가운데)로 열린다.
+        """
+        x, y = state.get("x"), state.get("y")
+        if is_position_visible(x, y):
+            return _as_screen_int(x), _as_screen_int(y)
+        return None, None
 
     # 창 위치 기억 -----------------------------------------------------
     def on_moved(self, *args) -> None:
-        """창을 옴기면 위치를 저장한다."""
-        if len(args) >= 2 and all(isinstance(v, int) for v in args[:2]):
-            self.x, self.y = int(args[0]), int(args[1])
-            save_state(x=self.x, y=self.y)
+        """창을 옮기면 위치를 저장한다(화면 밖 좌표는 저장하지 않는다)."""
+        if len(args) < 2:
+            return
+        x, y = _as_screen_int(args[0]), _as_screen_int(args[1])
+        if not is_position_visible(x, y):
+            return
+        self.x, self.y = x, y
+        save_state(x=x, y=y)
 
     def on_closing(self, *_args) -> None:
-        """닫기 직전 위치를 한 번 더 저장한다."""
+        """닫기 직전 위치를 한 번 더 저장한다(최소화 상태 좌표는 버린다)."""
         window = self.window
         if window is None:
             return
@@ -372,9 +469,11 @@ class Widget:
             x, y = window.x, window.y
         except Exception:
             return
-        if isinstance(x, int) and isinstance(y, int):
-            self.x, self.y = x, y
-            save_state(x=x, y=y)
+        x, y = _as_screen_int(x), _as_screen_int(y)
+        if not is_position_visible(x, y):
+            return
+        self.x, self.y = x, y
+        save_state(x=x, y=y)
 
     def apply_on_top(self, value: bool) -> bool:
         self.always_on_top = bool(value)
@@ -400,7 +499,10 @@ class Widget:
             text_select=True,
             on_top=self.always_on_top,
         )
-        if isinstance(self.x, int) and isinstance(self.y, int):
+        # 시작 직전에 한 번 더 확인한다(모니터 구성이 그사이 바뀌었을 수 있다).
+        if not is_position_visible(self.x, self.y):
+            self.x, self.y = None, None
+        if self.x is not None and self.y is not None:
             kwargs.update(x=self.x, y=self.y)
 
         self.window = webview.create_window(
@@ -589,6 +691,15 @@ def selftest(strict: bool = False) -> int:
         "환불 12회 5회 사용": calculator.calculate_refund(264_000, 5, 22_000, 12).refund == 127_600,
         "web/index.html": os.path.exists(resource_path("web", "index.html")),
         "버전 비교": is_newer("1.0.1", "1.0.0") and not is_newer("1.0.0", "1.0.0"),
+        # 화면 밖·최소화 좌표는 거부하고 화면 안에 80px 이상 보이는 좌표만 받는다.
+        "창 위치 검증": (
+            is_position_visible(-32000, -32000, screen=(0, 0, 1920, 1080)) is False
+            and is_position_visible(100, 100, screen=(0, 0, 1920, 1080)) is True
+            and is_position_visible(1840, 100, screen=(0, 0, 1920, 1080)) is True
+            and is_position_visible(1900, 100, screen=(0, 0, 1920, 1080)) is False
+            and is_position_visible(4000, 100, screen=(0, 0, 1920, 1080)) is False
+            and is_position_visible(-1800, 100, screen=(-1920, 0, 1920, 1080)) is True
+        ),
         # index.html 이 window.pywebview.api 로 부르는 이름과 Api 메서드가 모두 맞는지 확인한다.
         "JS 브리지 메서드": all(
             callable(getattr(Api, name, None))
