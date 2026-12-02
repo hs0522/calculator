@@ -175,7 +175,26 @@ class TestClampAndSnap(unittest.TestCase):
             self.assertFalse(app.pointer_drag_active())
 
 
-class TestRestorePosition(unittest.TestCase):
+class _VirtualScreenFixture(unittest.TestCase):
+    """작업 영역과 끌기 상태를 플랫폼과 무관하게 고정한다.
+
+    윈도우에서 테스트를 돌리면 work_area_rect 가 러너의 실제 모니터 작업 영역을
+    돌려줘 기대 좌표가 화면 크기마다 달라진다(CI 1024×768 등). 그래서 작업 영역은
+    None 으로 두어 테스트가 mock 한 virtual_screen_rect 를 쓰게 하고, 마우스 버튼
+    상태는 누르지 않은 것으로 고정한다.
+    """
+
+    def setUp(self):
+        patches = (
+            mock.patch.object(app, "work_area_rect", return_value=None),
+            mock.patch.object(app, "pointer_drag_active", return_value=False),
+        )
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+
+class TestRestorePosition(_VirtualScreenFixture):
     def restore(self, state, screen=FULL_HD):
         with mock.patch.object(app, "virtual_screen_rect", return_value=screen):
             return app.Widget._restore_position(state)
@@ -211,7 +230,7 @@ class TestRestorePosition(unittest.TestCase):
         self.assertFalse(widget.always_on_top)
 
 
-class TestSaveGuards(unittest.TestCase):
+class TestSaveGuards(_VirtualScreenFixture):
     def make_widget(self):
         with mock.patch.object(app, "load_state", return_value={"x": 200, "y": 120}), mock.patch.object(
             app, "virtual_screen_rect", return_value=FULL_HD
@@ -394,7 +413,7 @@ class _FakeWindow:
         self.events = mock.Mock(moved=_FakeEvent(), closing=_FakeEvent())
 
 
-class TestCreateWindowPosition(unittest.TestCase):
+class TestCreateWindowPosition(_VirtualScreenFixture):
     def create(self, state, screen=FULL_HD):
         fake = mock.Mock()
         fake.create_window.return_value = _FakeWindow()
