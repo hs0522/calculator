@@ -959,6 +959,22 @@ def api_has_no_public_attributes() -> bool:
     return not api_public_members()
 
 
+def work_area_check() -> bool:
+    """작업 영역(rcWork) 조회가 이 환경에서 실제로 도는지 확인한다(--selftest).
+
+    윈도우에서는 ctypes 구조체·서명이 틀리면 조용히 None 이 되어, 화면 밖 이탈
+    방지와 가장자리 자석이 하나도 동작하지 않는다. 패키징한 exe 의 셀프테스트에서
+    실제 모니터 작업 영역을 읽어 보게 해 그걸 막는다.
+    """
+    rect = work_area_rect(100, 100)
+    if sys.platform != "win32":
+        return rect is None
+    if rect is None:
+        return False
+    left, top, right, bottom = rect
+    return right > left and bottom > top
+
+
 def selftest(strict: bool = False) -> int:
     from datetime import date
 
@@ -993,6 +1009,8 @@ def selftest(strict: bool = False) -> int:
             )
         ),
         "Api public 속성 없음": api_has_no_public_attributes(),
+        # 윈도우에서는 실제 모니터 작업 영역을 읽어야 한다(다른 OS 는 None 이 정상).
+        "작업 영역 조회": work_area_check(),
     }
     ok = all(checks.values())
 

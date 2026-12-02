@@ -170,6 +170,18 @@ class TestClampAndSnap(unittest.TestCase):
             self.assertIsNone(app.work_area_rect(100, 100))
             self.assertIsNone(app.work_area_rect())
 
+    def test_work_area_rect_reads_real_monitor_on_windows(self):
+        # 윈도우에서는 ctypes 구조체·서명이 맞아야 실제 작업 영역이 나온다.
+        # 틀리면 조용히 None 이 되어 기능이 통째로 꺼지므로 CI 가 여기서 잡는다.
+        rect = app.work_area_rect(100, 100)
+        if sys.platform == "win32":
+            self.assertIsNotNone(rect)
+            left, top, right, bottom = rect
+            self.assertGreater(right, left)
+            self.assertGreater(bottom, top)
+        else:
+            self.assertIsNone(rect)
+
     def test_pointer_drag_is_false_without_windows(self):
         if sys.platform != "win32":
             self.assertFalse(app.pointer_drag_active())
