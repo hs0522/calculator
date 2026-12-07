@@ -64,10 +64,12 @@
 
   /* ---------- 본문 ---------- */
   main{
-    height:calc(100% - 40px); padding:0 12px 12px; display:flex; flex-direction:column;
+    height:calc(100% - 40px); padding:0 15px 12px; display:flex; flex-direction:column;
     gap:8px; overflow-y:auto; overflow-x:hidden; scrollbar-width:thin;
   }
-  main > .result, main > #membership{flex:0 0 auto;}
+  /* 남는 높이를 결과 카드와 회원권 카드가 나눠 가져, 어느 탭에서든 맨 아래 카드의 밑선이 창 바닥 12px에 온다 */
+  main > .result{flex:1 1 auto;}
+  main > #membership{flex:1 1 auto; display:flex; flex-direction:column;}
   .card{
     background:var(--card); border:1px solid var(--line); border-radius:15px;
     padding:11px 12px; box-shadow:var(--shadow);
@@ -92,7 +94,7 @@
   .ghost:hover{background:#E8EAF2; color:var(--ink);}
 
   /* ---------- 회원권 카드: 아담한 우측 스테퍼 (만료일=기간 개월·주 / 환불=사용 횟수 회) ---------- */
-  .rows{display:grid; gap:6px; align-content:start;}
+  .rows{display:grid; gap:6px; align-content:stretch; flex:1 1 auto;}
   .mrow{
     border:1px solid #E7E9F0; background:#FAFBFD; border-radius:11px; padding:10px 9px 11px;
     display:grid; gap:6px; align-content:center;
@@ -152,7 +154,8 @@
     box-shadow:var(--shadow);
   }
   .rlabel{margin:0; font-size:10px; font-weight:600; color:var(--muted);}
-  .hero{min-height:0;}
+  /* 큰 값 아래로 남는 높이를 몰아 시작일·결제금액 줄을 카드 아래쪽에 둔다 */
+  .hero{min-height:0; flex:1 1 auto;}
   .big{
     margin:8px 0 4px; font-size:29px; font-weight:800; line-height:1.1; letter-spacing:-.035em;
     font-variant-numeric:tabular-nums;
@@ -401,16 +404,16 @@
 
   /* 사이드바 열기·닫기 핸들 */
   .thandle{
-    position:absolute; z-index:6; top:50%; transform:translateY(-50%); width:13px; height:46px;
+    position:absolute; z-index:6; top:50%; transform:translateY(-50%); width:10px; height:44px;
     border:1px solid #E3E6EE; background:#fff; color:#9A9DA7; padding:0; cursor:pointer;
-    display:grid; place-items:center; border-radius:0 8px 8px 0;
-    box-shadow:0 2px 6px rgba(23,24,28,.08);
+    display:grid; place-items:center; border-radius:0 7px 7px 0;
+    box-shadow:0 1px 3px rgba(23,24,28,.10);
     transition:color .12s,border-color .12s,box-shadow .12s;
   }
-  .thandle svg{width:8px; height:8px; display:block;}
-  .thandle:hover{color:var(--accent); border-color:#CFD2F5; box-shadow:0 3px 9px rgba(91,95,233,.18);}
+  .thandle svg{width:7px; height:7px; display:block;}
+  .thandle:hover{color:var(--accent); border-color:#CFD2F5; box-shadow:0 0 0 3px rgba(91,95,233,.12);}
   #t-open{left:0;}
-  #t-close{right:-7px; width:14px;}
+  #t-close{right:-8px; width:12px;}
   body.is-open #t-open{display:none;}
 </style>
 </head>
