@@ -22,21 +22,24 @@
     font-family:"Pretendard","Noto Sans CJK KR","Malgun Gothic","Apple SD Gothic Neo","Segoe UI",system-ui,-apple-system,sans-serif;
     font-size:12px; line-height:1.45; -webkit-font-smoothing:antialiased;
   }
-  /* 계산기 본체는 폭을 고정해 두고, 사이드바가 왼쪽에 붙는다 */
-  .calc{position:relative; flex:0 0 342px; width:342px; height:100%; overflow:hidden;}
+  /* 계산기 본체: 창 폭에 맞춰 늘고 줄되 어떤 폭에서도 넘치지 않는다.
+     v1.1.2까지는 342px 고정이라 창이 1px만 좁아도 오른쪽 ✕ 버튼과 카드 테두리가 잘렸다. */
+  .calc{position:relative; flex:1 1 342px; width:100%; min-width:0; max-width:100%; height:100%; overflow:hidden;}
   /* ---------- 상단 미니 헤더 (드래그 영역) ---------- */
   .bar{
-    height:40px; display:flex; align-items:center; gap:5px; padding:0 6px 0 12px;
+    height:40px; display:flex; align-items:center; gap:5px; padding:0 6px 0 12px; min-width:0;
     background:transparent; -webkit-app-region:drag;
   }
   .bar h1{
     margin:0; font-size:12px; font-weight:700; letter-spacing:-.02em; white-space:nowrap;
     overflow:hidden; text-overflow:ellipsis;
   }
-  .drag{flex:1 1 auto; min-width:26px; height:100%; display:flex; align-items:center; -webkit-app-region:drag;}
+  .drag{flex:1 1 auto; min-width:0; height:100%; display:flex; align-items:center; -webkit-app-region:drag;}
   .seg{
     display:flex; gap:2px; padding:3px; background:#ECEEF4; border-radius:999px;
     margin-left:auto; -webkit-app-region:no-drag;
+    /* 창이 아주 좁아도(DPI 배율) ✕ 닫기 버튼은 늘 창안에 남게 탭이 먼저 줄어든다 */
+    flex:0 1 auto; min-width:0; overflow:hidden;
   }
   .seg-btn{
     border:0; background:transparent; border-radius:999px; padding:5px 11px; font:inherit;
@@ -45,7 +48,7 @@
   }
   .seg-btn:hover{color:var(--ink);}
   .seg-btn.is-active{background:var(--accent); color:#fff; box-shadow:0 2px 8px rgba(91,95,233,.32);}
-  .win{display:flex; align-items:center; gap:1px; -webkit-app-region:no-drag;}
+  .win{display:flex; align-items:center; gap:1px; flex:0 0 auto; -webkit-app-region:no-drag;}
   .wbtn{
     border:0; background:transparent; color:#9A9DA7; width:23px; height:23px; border-radius:8px;
     cursor:pointer; display:grid; place-items:center; padding:0;
@@ -289,14 +292,16 @@
   .tline{display:grid; gap:6px; min-width:0;}
   .tline.r1{grid-template-columns:2fr 3fr 2fr 3fr 2fr;}
   .tline.r2{grid-template-columns:3fr 3fr 6fr;}
+  /* 입력 칸: 사방 테두리 박스 대신 밑줄만 있는 상담 화면 스타일 */
   .fld{
-    width:100%; min-width:0; height:31px; border:1px solid #E3E6EE; border-radius:9px; background:#fff;
-    padding:0 9px; font:inherit; font-size:11px; color:var(--ink); outline:none;
+    width:100%; min-width:0; height:31px; border:0; border-bottom:1px solid #D8DCE8;
+    border-radius:0; background:transparent;
+    padding:0 2px; font:inherit; font-size:11px; color:var(--ink); outline:none;
     transition:border-color .12s,box-shadow .12s;
   }
   .fld::placeholder{color:#B7BAC6; font-size:10.5px;}
-  .fld:focus{border-color:var(--accent); box-shadow:0 0 0 3px rgba(91,95,233,.12);}
-  .fld:disabled{background:#F7F8FC; color:#B0B3BE;}
+  .fld:focus{border-bottom-color:var(--accent); box-shadow:0 1px 0 0 var(--accent);}
+  .fld:disabled{background:transparent; color:#B0B3BE; border-bottom-color:#EDEFF5;}
   select.fld{
     appearance:none; -webkit-appearance:none; cursor:pointer; padding-right:20px;
     background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 16 16' fill='none' stroke='%238A8D99' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M4 6.4 8 10.4l4-4'/></svg>");
@@ -345,9 +350,11 @@
     background:#fff; border:1px solid var(--line); border-radius:14px; overflow:hidden;
     box-shadow:var(--shadow);
   }
+  /* 체험일시 열은 `12.07 10:00` 이 맑은 고딕처럼 넓은 폰트에서도 한 줄에 들어가야 한다.
+     늘린 18px 는 비고 열(minmax)이 나눠 갖고, 나머지 열 폭은 그대로 둔다. */
   .thead,.trow{
     display:grid; align-items:center; padding:0 6px;
-    grid-template-columns:72px 44px 104px 46px 60px 52px 46px minmax(56px,1fr) 26px;
+    grid-template-columns:90px 44px 104px 46px 60px 52px 46px minmax(56px,1fr) 26px;
   }
   .thead{flex:0 0 auto; height:29px; background:#F7F8FB; border-bottom:1px solid var(--line);}
   .th{font-size:9.5px; font-weight:700; color:#8A8D99; text-align:center; letter-spacing:-.02em; white-space:nowrap;}
@@ -362,9 +369,9 @@
   .trow.is-today:hover{background:#EFF1FD;}
   .trow.is-editing{background:#EEF0FE; box-shadow:inset 2px 0 0 var(--accent);}
   .c{min-width:0; display:flex; align-items:center; justify-content:center; overflow:hidden;}
-  .c-date{gap:4px; font-variant-numeric:tabular-nums;}
-  .c-date b{font-size:11px; font-weight:700; color:var(--ink); letter-spacing:-.02em;}
-  .c-date span{font-size:9.5px; color:#9A9DA7;}
+  .c-date{gap:4px; font-variant-numeric:tabular-nums; flex-wrap:nowrap; white-space:nowrap;}
+  .c-date b{font-size:11px; font-weight:700; color:var(--ink); letter-spacing:-.02em; white-space:nowrap; flex:0 0 auto;}
+  .c-date span{font-size:9.5px; color:#9A9DA7; white-space:nowrap; flex:0 0 auto;}
   .trow.is-today .c-date b{color:#4F46E5;}
   .c-name{flex-direction:column; gap:0; line-height:1.25;}
   .c-name b{font-size:10.5px; font-weight:700; color:var(--ink); max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
@@ -1524,7 +1531,7 @@
   function syncKindUI() {
     const group = IN.kind.value === "group";
     IN.instructor.disabled = group;
-    IN.instructor.placeholder = group ? "그룹레슨은 비워 둡니다" : "강사명";
+    IN.instructor.placeholder = group ? "" : "강사명";
     if (group) IN.instructor.value = "";
   }
 

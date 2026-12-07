@@ -28,14 +28,26 @@ class TestWindowSize(unittest.TestCase):
     def test_default_size_has_windows_slack(self):
         width, height = app.DEFAULT_SIZE
         # 336×456 에서 윈도우 기본 폰트 때문에 10~15px 모자라 스크롤바가 생겼다.
-        self.assertGreaterEqual(width, 342)
+        self.assertGreaterEqual(width, 344)
         self.assertGreaterEqual(height, 478)
 
-    def test_min_size(self):
-        self.assertGreaterEqual(app.MIN_SIZE[0], 316)
-        self.assertGreaterEqual(app.MIN_SIZE[1], 460)
+    def test_min_size_never_clips_the_calculator(self):
+        # v1.1.2 는 최소 폭 316 이라 창을 좁히면 오른쪽 ✕ 버튼·카드 테두리가 잘렸다.
+        self.assertGreaterEqual(app.MIN_SIZE[0], 344)
+        self.assertGreaterEqual(app.MIN_SIZE[1], 478)
         self.assertLessEqual(app.MIN_SIZE[0], app.DEFAULT_SIZE[0])
         self.assertLessEqual(app.MIN_SIZE[1], app.DEFAULT_SIZE[1])
+        self.assertGreaterEqual(app.COLLAPSED_W, 344)
+
+    def test_saved_narrow_width_is_widened_on_restore(self):
+        # 구버전 상태 파일의 316·336 폭은 카드가 잘리므로 최소 폭으로 올려 연다.
+        for saved in (316, 336, 342):
+            w, h = app.Widget._restore_size({"w": saved, "h": 470})
+            self.assertEqual((w, h), (app.COLLAPSED_W, app.COLLAPSED_H))
+        # 사용자가 넓혀 둔 폭은 그대로 존중하고, 펼친 상태의 폭(980)은 버린다.
+        self.assertEqual(app.Widget._restore_size({"w": 400, "h": 500}), (400, 500))
+        self.assertEqual(app.Widget._restore_size({"w": 980, "h": 478}), (app.COLLAPSED_W, 478))
+        self.assertEqual(app.Widget._restore_size({}), (app.COLLAPSED_W, app.COLLAPSED_H))
 
 
 class TestLocalEngineFallback(unittest.TestCase):

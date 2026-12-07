@@ -39,9 +39,9 @@ def read_web() -> str:
 
 class TestPanelGeometry(unittest.TestCase):
     def test_panel_width_matches_calculator_sum(self):
-        # 342 + 636 = 978 — 창이 정확히 두 패널 폭의 합이다.
+        # 344 + 636 = 980 — 창이 정확히 두 패널 폭의 합이다(카드 잘림 방지로 344).
         self.assertEqual(PW, 636)
-        self.assertEqual(CALC_W + PW, 978)
+        self.assertEqual(CALC_W + PW, 980)
 
     def test_expand_keeps_right_edge(self):
         x, y, w, h = app.panel_geometry(1000, 300, CALC_W, CALC_H, PW, True, WORK)

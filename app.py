@@ -60,13 +60,22 @@ def _say(text: str) -> None:
 _ensure_std_streams()
 
 WINDOW_TITLE = "필라테스 계산기"
+# 계산기 카드를 담는 최소 창 폭. 이보다 좁게 열리면 오른쪽 ✕ 버튼과 카드 오른쪽
+#  테두리가 창 밖으로 잘린다(v1.1.2 사용자 신고). CSS 는 창 폭에 맞춰 줄어들지만, 폰트·
+#  스크롤바·DPI 배율로 내용이 더 넓어지는 경우까지 막으려면 창 자체도 이 폭 밑으로
+#  내려가지 않아야 한다(접힌 상태 기준 344px = 카드 342 + 창 테두리 2).
+COLLAPSED_W = 344
+COLLAPSED_H = 478
 # 윈도우 WebView2 는 기본 폰트(Malgun Gothic)·스크롤바·DPI 차이로 같은 내용이 10~15px 더 높다.
-# 336×456 에서는 오른쪽 세로 스크롤바가 생겨 342×478 로 여유를 둔다.
-DEFAULT_SIZE = (342, 478)
-MIN_SIZE = (316, 460)
+# 336×456 에서는 오른쪽 세로 스크롤바가 생겨 344×478 로 여유를 둔다.
+DEFAULT_SIZE = (COLLAPSED_W, COLLAPSED_H)
+MIN_SIZE = (COLLAPSED_W, COLLAPSED_H)
 # 1회 체험 관리 사이드바 폭. 펼치면 이만큼 창이 왼쪽으로 넓어지고,
-# 오른쪽 계산기 끝 좌표는 그대로다(계산기 폭 342 + 사이드바 636 = 978).
+# 오른쪽 계산기 끝 좌표는 그대로다(계산기 344 + 사이드바 636 = 980).
 TRIAL_PANEL_WIDTH = 636
+# 접힌 상태 창 폭의 상한. 사용자가 직접 늘린 폭은 존중하지만, 이보다 넓으면 사이드바를
+# 펼친 상태의 폭(980)이므로 접힌 폭으로 보지 않는다.
+MAX_COLLAPSED_W = COLLAPSED_W + 200
 REPO = "hs0522/calculator"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
@@ -652,6 +661,7 @@ class Widget:
         # 창은 늘 접힌(계산기만) 상태로 열고, x·y 는 계산기 왼쪽 위 좌표로 기억한다.
         self.panel_open = False
         self.x, self.y = self._restore_position(state)
+        self.width, self.height = self._restore_size(state)
 
     @staticmethod
     def _restore_position(state: dict) -> tuple:
@@ -664,6 +674,22 @@ class Widget:
         if is_position_visible(x, y):
             return _as_screen_int(x), _as_screen_int(y)
         return None, None
+
+    @staticmethod
+    def _restore_size(state: dict) -> tuple:
+        """저장된 창 크기를 복원하되, 카드가 잘리지 않는 최소 폭 아래로는 열지 않는다.
+
+        v1.1.2 이전 상태 파일에는 316·336 같은 좁은 폭이 남아 있어, 그대로 열면
+        오른쪽 ✕ 버튼과 카드 테두리가 창 밖으로 잘렸다. 펼친 상태의 폭(980)이
+        저장돼 있으면 접힌 기본 폭으로 되돌린다.
+        """
+        w = _as_screen_int(state.get("w"))
+        h = _as_screen_int(state.get("h"))
+        if w is None or w < COLLAPSED_W or w > MAX_COLLAPSED_W:
+            w = COLLAPSED_W
+        if h is None or h < COLLAPSED_H:
+            h = COLLAPSED_H
+        return w, h
 
     # 창 위치 기억 -----------------------------------------------------
     def _window_size(self) -> tuple:
@@ -777,7 +803,7 @@ class Widget:
             self._schedule_settle_snap()
 
     def on_closing(self, *_args) -> None:
-        """닫기 직전 위치를 한 번 더 저장한다(최소화 상태 좌표는 버린다)."""
+        """닫기 직전 위치·크기를 한 번 더 저장한다(최소화 상태 좌표는 버린다)."""
         window = self.window
         if window is None:
             return
@@ -789,6 +815,7 @@ class Widget:
         if x is None or y is None or x <= MINIMIZED_COORD or y <= MINIMIZED_COORD:
             return
         w, h = self._window_size()
+        self._remember_size(w, h)
         rect = self._work_rect(x, y, w, h)
         if rect is not None:
             # 다음에 열 때도 가장자리에 딱 붙은 자리에서 열리게 보정해서 저장한다.
@@ -811,6 +838,33 @@ class Widget:
             return
         if save:
             save_state(x=self.x, y=self.y)
+
+    def _remember_size(self, w, h) -> None:
+        """접힌 상태의 창 크기를 기억한다(펼친 상태에서는 계산기 폭만 남긴다).
+
+        폭은 최소 폭 아래로 저장하지 않는다. 그래야 다음에 여는 창이 좁아
+        오른쪽 ✕ 버튼이 잘리는 일이 다시 생기지 않는다.
+        """
+        wi, hi = _as_screen_int(w), _as_screen_int(h)
+        if wi is None or hi is None:
+            return
+        if self.panel_open:
+            wi -= TRIAL_PANEL_WIDTH
+        wi = max(int(wi), COLLAPSED_W)
+        hi = max(int(hi), COLLAPSED_H)
+        if wi > MAX_COLLAPSED_W:
+            wi = COLLAPSED_W
+        self.width, self.height = wi, hi
+        save_state(w=wi, h=hi)
+
+    def on_resized(self, *args) -> None:
+        """창 크기가 바뀌면 접힌 상태의 폭·높이를 바로 기억한다(재실행 때 그대로 연다)."""
+        if self.panel_open:
+            return  # 사이드바를 펼친 폭은 계산기 폭이 아니다
+        w, h = self._window_size()
+        if w >= COLLAPSED_W + TRIAL_PANEL_WIDTH - SNAP_PX:
+            return  # 펼치는 중(아직 panel_open 이 서기 전)의 리사이즈는 버린다
+        self._remember_size(w, h)
 
     def set_trials_panel(self, open_panel=None) -> dict:
         """체험 관리 사이드바를 펼치거나 접는다(오른쪽 끝 고정).
@@ -857,6 +911,7 @@ class Widget:
 
         self.panel_open = want
         self._remember_position(cx if cx is not None else nx, cy if cy is not None else ny)
+        self._remember_size(nw, nh)
         return {"ok": True, "open": want, "width": nw, "height": nh}
 
     def _resize_from_right(self, width: int, height: int) -> bool:
@@ -892,8 +947,8 @@ class Widget:
 
         kwargs = dict(
             js_api=Api(self),
-            width=DEFAULT_SIZE[0],
-            height=DEFAULT_SIZE[1],
+            width=self.width,
+            height=self.height,
             min_size=MIN_SIZE,
             frameless=True,
             easy_drag=False,
@@ -906,7 +961,7 @@ class Widget:
             self.x, self.y = None, None
         if self.x is not None and self.y is not None:
             # 저장된 자리가 가장자리에서 몇 px 떨어져 있으면 붙여서 연다.
-            w, h = DEFAULT_SIZE
+            w, h = self.width, self.height
             rect = self._work_rect(self.x, self.y, w, h)
             if rect is not None:
                 self.x, self.y = clamp_and_snap_position(self.x, self.y, w, h, rect, SNAP_PX)
@@ -926,6 +981,12 @@ class Widget:
         if closing is not None:
             try:
                 closing += self.on_closing
+            except Exception:
+                pass
+        resized = getattr(self.window.events, "resized", None)
+        if resized is not None:
+            try:
+                resized += self.on_resized
             except Exception:
                 pass
         return self.window
@@ -1225,10 +1286,10 @@ def selftest(strict: bool = False) -> int:
         ),
         # 1회 체험 관리 사이드바: 오른쪽 끝을 고정한 펼침·접힘과 화면 안 클램프.
         "사이드바 펼침·접힘": (
-            panel_geometry(1000, 300, 342, 478, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (364, 300, 978, 478)
-            and panel_geometry(364, 300, 978, 478, TRIAL_PANEL_WIDTH, False, (0, 0, 1920, 1040)) == (1000, 300, 342, 478)
-            and panel_geometry(100, 300, 342, 478, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (0, 300, 978, 478)
-            and panel_geometry(1900, 300, 342, 478, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (942, 300, 978, 478)
+            panel_geometry(1000, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (364, 300, 980, 478)
+            and panel_geometry(364, 300, 980, 478, TRIAL_PANEL_WIDTH, False, (0, 0, 1920, 1040)) == (1000, 300, 344, 478)
+            and panel_geometry(100, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (0, 300, 980, 478)
+            and panel_geometry(1900, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (940, 300, 980, 478)
         ),
         "체험 관리 저장": trials_check(),
         "Api public 속성 없음": api_has_no_public_attributes(),

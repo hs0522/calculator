@@ -381,7 +381,7 @@ class TestSaveGuards(_VirtualScreenFixture):
             app, "virtual_screen_rect", return_value=WORK_WITH_TASKBAR
         ):
             widget.on_closing()
-        save.assert_called_once_with(x=0, y=300)
+        save.assert_any_call(x=0, y=300)
         widget.window.move.assert_not_called()
 
     def test_on_closing_skips_minimized_position(self):
@@ -401,7 +401,7 @@ class TestSaveGuards(_VirtualScreenFixture):
             app, "virtual_screen_rect", return_value=FULL_HD
         ):
             widget.on_closing()
-        save.assert_called_once_with(x=260, y=180)
+        save.assert_any_call(x=260, y=180)
 
     def test_on_closing_with_broken_window_does_not_raise(self):
         widget = self.make_widget()
