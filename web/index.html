@@ -5,6 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>필라테스 계산기</title>
 <style>
+  /* Pretendard 를 web/fonts 에 직접 넣어 윈도우 PC에 폰트가 설치돼 있지 않아도
+     오프라인에서 그대로 적용된다. Regular 는 받은 OTF, 500·600·700·800 은 공식 배포 woff2. */
+  @font-face{font-family:"Pretendard";src:url("fonts/Pretendard-Regular.otf") format("opentype");font-weight:400;font-style:normal;font-display:swap;}
+  @font-face{font-family:"Pretendard";src:url("fonts/Pretendard-Medium.woff2") format("woff2");font-weight:500;font-style:normal;font-display:swap;}
+  @font-face{font-family:"Pretendard";src:url("fonts/Pretendard-SemiBold.woff2") format("woff2");font-weight:600;font-style:normal;font-display:swap;}
+  @font-face{font-family:"Pretendard";src:url("fonts/Pretendard-Bold.woff2") format("woff2");font-weight:700;font-style:normal;font-display:swap;}
+  @font-face{font-family:"Pretendard";src:url("fonts/Pretendard-ExtraBold.woff2") format("woff2");font-weight:800;font-style:normal;font-display:swap;}
+
   :root{
     --bg:#F6F7FB; --card:#FFFFFF; --line:#EAECEF; --ink:#17181C;
     --muted:#8A8D99; --muted2:#A7AAB5; --label:#5A5F6E;
@@ -22,6 +30,8 @@
     font-family:"Pretendard","Noto Sans CJK KR","Malgun Gothic","Apple SD Gothic Neo","Segoe UI",system-ui,-apple-system,sans-serif;
     font-size:12px; line-height:1.45; -webkit-font-smoothing:antialiased;
   }
+  /* 폼 컨트롤은 부모 글꼴을 물려받지 않으므로 Pretendard 를 직접 지정한다. */
+  input,select,textarea,button,option{font-family:inherit;}
   /* 계산기 본체: 창 폭에 맞춰 늘고 줄되 어떤 폭에서도 넘치지 않는다.
      v1.1.2까지는 342px 고정이라 창이 1px만 좁아도 오른쪽 ✕ 버튼과 카드 테두리가 잘렸다. */
   .calc{position:relative; flex:1 1 342px; width:100%; min-width:0; max-width:100%; height:100%; overflow:hidden;}
@@ -228,8 +238,10 @@
     background:var(--card); border:1px solid var(--line); border-radius:15px; box-shadow:var(--shadow);
     padding:13px 10px 14px;
   }
+  /* 날짜 줄은 아래 시계 줄과 폭을 똑같이 맞춘다(fitClockWidth).
+     날짜 글자 수는 일자·요일에 따라 달라지므로 기본 자간만 두고 남는 폭은 스크립트가 나눠 넣는다. */
   .clock-date{
-    margin:0; font-size:20px; font-weight:700; letter-spacing:-.03em; line-height:1.2;
+    margin:0; font-size:21.5px; font-weight:700; letter-spacing:-.03em; line-height:1.2;
     color:#4A4E5A; white-space:nowrap;
   }
   .clock-time{
@@ -1070,6 +1082,90 @@
     renderCalendar(true);
   }
 
+  // 한 요소가 차지한 글자 폭(자간 포함).
+  function textRect(el) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect();
+  }
+
+  // 한 글자가 자기 자리 안에서 좌우로 비우는 여백.
+  // 시계의 숫자 1 처럼 잉크가 좁은 글자는 이 여백이 커서, 그만큼 줄이 안으로 들어간다.
+  // 자리 폭은 DOM 에서 재고, 글자 모양의 좌우 끝은 canvas 에서 잰다.
+  let inkProbe = null, inkCanvas = null;
+  function padOf(el, ch) {
+    const cs = getComputedStyle(el);
+    if (!inkCanvas) inkCanvas = document.createElement("canvas").getContext("2d");
+    if (!inkProbe) {
+      inkProbe = document.createElement("span");
+      inkProbe.setAttribute("aria-hidden", "true");
+      inkProbe.style.cssText = "position:fixed; left:-9999px; top:0; white-space:pre; visibility:hidden;";
+      document.body.appendChild(inkProbe);
+    }
+    inkProbe.style.fontFamily = cs.fontFamily;
+    inkProbe.style.fontSize = cs.fontSize;
+    inkProbe.style.fontWeight = cs.fontWeight;
+    inkProbe.style.fontVariantNumeric = cs.fontVariantNumeric;
+    inkProbe.style.letterSpacing = "0px";
+    inkProbe.textContent = ch;
+    const cell = inkProbe.getBoundingClientRect().width;      // tabular 자리 폭
+    inkCanvas.font = cs.fontWeight + " " + cs.fontSize + " " + cs.fontFamily;
+    const m = inkCanvas.measureText(ch);
+    return {
+      left: Math.max(0, -m.actualBoundingBoxLeft),            // 자리 왼쪽에서 잉크까지
+      right: Math.max(0, cell - m.actualBoundingBoxRight),    // 잉크 끝에서 자리 오른쪽까지
+    };
+  }
+
+  // 윗줄(날짜)과 아랫줄(시계)의 시작·끝 x 를 같게 맞춘다.
+  // 시계는 tabular 숫자라 폭이 늘 같고, 날짜는 일자·요일에 따라 폭이 달라진다(최대 30px).
+  // 그 차이를 자간으로 흡수해 두 줄의 잉크(실제로 칠해진 글자) 좌우 끝을 같은 x 에 세운다.
+  // 자간이 -0.06em 보다 조여져야 하면 글자 크기를 0.25px씩 줄여 자연스러운 자간을 지킨다.
+  // 시계 숫자는 tabular 로 그려져 자리 안 여백이 숫자마다 다르다(1이 가장 넓다).
+  // 번들된 Pretendard 800 으로 실제 그려 잰 값을 글자 크기로 나눈 비율이다.
+  const DIGIT_PAD = {
+    "0": [0.041, 0.039], "1": [0.147, 0.186], "2": [0.067, 0.066], "3": [0.057, 0.069], "4": [0.041, 0.039],
+    "5": [0.067, 0.059], "6": [0.047, 0.053], "7": [0.071, 0.103], "8": [0.047, 0.046], "9": [0.047, 0.053],
+  };
+  const TAIL_PAD = 0.0713;                                  // 0~9 오른쪽 여백 평균
+  const INK_COMP = 2.5;                                     // 렌더링과의 여백 추정 차이 보정(px)
+  let clockFitLead = "";
+  function fitClockWidth() {
+    const dateEl = $("clock-date"), timeEl = document.querySelector(".clock-time");
+    if (!dateEl || !timeEl) return;
+    const text = dateEl.textContent || "";
+    const chars = Array.from(text).length;
+    const timeText = (timeEl.textContent || "").trim();
+    if (!chars || !timeText) return;
+    dateEl.style.transform = "none";                        // 지난번 옮긴 값을 빼고 잰다
+    const tRect = textRect(timeEl);
+    if (!tRect.width) return;                               // 다른 탭이라 숨겨진 상태
+    const tSize = parseFloat(getComputedStyle(timeEl).fontSize);
+    const leadPad = (DIGIT_PAD[timeText[0]] || [0.05, 0.05])[0] * tSize;  // 시 십의 자리 글자의 왼쪽 여백
+    // 글자 여백 추정치가 실제 렌더링보다 2~3px 크게 잡혀 그만큼 보정한다.
+    // (시계 끝자리가 1 일 때만 오른쪽 끝이 몇 px 더 나가고, 보통은 1px 안에서 맞는다)
+    const target = tRect.width - leadPad - TAIL_PAD * tSize + INK_COMP;  // 시계 잉크 폭
+    const targetLeft = tRect.left + leadPad;                             // 시계 잉크 왼쪽 끝
+    const firstPad = padOf(dateEl, text[0]).left;
+    const lastPad = padOf(dateEl, text[chars - 1]).right;
+    let fs = 21.5, ls = -0.646;                             // 기본: 21.5px, -0.03em
+    for (let i = 0; i < 40; i += 1) {
+      dateEl.style.fontSize = fs + "px";
+      dateEl.style.letterSpacing = ls + "px";
+      const ink = textRect(dateEl).width - firstPad - lastPad;
+      const diff = target - ink;
+      if (Math.abs(diff) <= 0.05) break;
+      const next = ls + diff / (chars - 1);
+      if (next < -0.06 * fs && fs > 19.5) { fs = +(fs - 0.25).toFixed(2); ls = -0.06 * fs; continue; }
+      ls = next;
+    }
+    // 자간·크기를 정했으니 두 줄의 왼쪽 잉크 끝을 맞춰 통째로 옮긴다.
+    const shift = targetLeft - (textRect(dateEl).left + firstPad);
+    dateEl.style.transform = Math.abs(shift) < 0.05 ? "none" : "translateX(" + shift.toFixed(2) + "px)";
+  }
+  // 테스트에서 직접 재볼 수 있게 (읽기 전용)
+  window.__clock = {fit: fitClockWidth, pad: padOf};
+
   function tickClock() {
     const now = new Date();
     const hm = $("clock-hm"), sec = $("clock-sec"), dateEl = $("clock-date");
@@ -1078,8 +1174,14 @@
       sec.textContent = ":" + pad(now.getSeconds());
     }
     if (dateEl) {
-      dateEl.textContent = now.getFullYear() + "년 " + (now.getMonth() + 1) + "월 " + now.getDate() + "일 " +
+      const label = now.getFullYear() + "년 " + (now.getMonth() + 1) + "월 " + now.getDate() + "일 " +
         WEEKDAY_KO_LONG[now.getDay()] + "요일";
+      const lead = pad(now.getHours())[0];
+      if (dateEl.textContent !== label || lead !== clockFitLead) {
+        dateEl.textContent = label;
+        clockFitLead = lead;                                  // 시 십의 자리가 바뀌면 다시 맞춘다
+        fitClockWidth();
+      }
     }
     renderCalendar();
     setTimeout(tickClock, 1000 - (Date.now() % 1000) + 3);
@@ -1143,6 +1245,7 @@
     dateBlock.hidden = next !== "date";
     refundBlock.hidden = next !== "refund";
     copyBtn.hidden = next !== "refund";
+    if (next === "clock") fitClockWidth();                    // 숨겨져 있던 사이 잰 값이 없다
     syncDateRows();
     syncRefundRows();
     refresh();
@@ -1271,6 +1374,8 @@
   async function init() {
     bind();
     tickClock();
+    // Pretendard 웹폰트가 실제로 붙은 뒤 다시 재야 자간이 정확히 맞는다(첫 프레임은 대체 글꼴일 수 있음).
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitClockWidth);
     dStart.value = todayISO();
     // 내장 프리셋으로 즉시 화면을 그린다(브리지를 기다리지 않는다).
     PRESETS = localPresets().presets;

@@ -1258,6 +1258,14 @@ def selftest(strict: bool = False) -> int:
         "만료일 10주": calculator.calculate_expiry(date(2026, 11, 23), 10, "weeks") == date(2027, 1, 31),
         "환불 12회 5회 사용": calculator.calculate_refund(264_000, 5, 22_000, 12).refund == 127_600,
         "web/index.html": os.path.exists(resource_path("web", "index.html")),
+        # Pretendard 를 web/fonts 에 직접 넣어 두었으므로 패키징에도 반드시 들어가야 한다.
+        "Pretendard 웹폰트": all(
+            os.path.exists(resource_path("web", "fonts", name))
+            for name in (
+                "Pretendard-Regular.otf", "Pretendard-Medium.woff2", "Pretendard-SemiBold.woff2",
+                "Pretendard-Bold.woff2", "Pretendard-ExtraBold.woff2",
+            )
+        ),
         "버전 비교": is_newer("1.0.1", "1.0.0") and not is_newer("1.0.0", "1.0.0"),
         # 화면 밖·최소화 좌표는 거부하고 화면 안에 80px 이상 보이는 좌표만 받는다.
         "창 위치 검증": (
