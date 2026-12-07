@@ -44,9 +44,9 @@ class TestWindowSize(unittest.TestCase):
         for saved in (316, 336, 342):
             w, h = app.Widget._restore_size({"w": saved, "h": 470})
             self.assertEqual((w, h), (app.COLLAPSED_W, app.COLLAPSED_H))
-        # 사용자가 넓혀 둔 폭은 그대로 존중하고, 펼친 상태의 폭(980)은 버린다.
+        # 사용자가 넓혀 둔 폭은 그대로 존중하고, 펼친 상태의 폭(1104)은 버린다.
         self.assertEqual(app.Widget._restore_size({"w": 400, "h": 500}), (400, 500))
-        self.assertEqual(app.Widget._restore_size({"w": 980, "h": 478}), (app.COLLAPSED_W, 478))
+        self.assertEqual(app.Widget._restore_size({"w": 1104, "h": 478}), (app.COLLAPSED_W, 478))
         self.assertEqual(app.Widget._restore_size({}), (app.COLLAPSED_W, app.COLLAPSED_H))
 
 

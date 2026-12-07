@@ -39,9 +39,10 @@ def read_web() -> str:
 
 class TestPanelGeometry(unittest.TestCase):
     def test_panel_width_matches_calculator_sum(self):
-        # 344 + 636 = 980 — 창이 정확히 두 패널 폭의 합이다(카드 잘림 방지로 344).
-        self.assertEqual(PW, 636)
-        self.assertEqual(CALC_W + PW, 980)
+        # 344 + 760 = 1104 — 창이 정확히 두 패널 폭의 합이다(카드 잘림 방지로 344).
+        # v1.1.6: 비고 열·입력칸을 넓히려고 사이드바를 636 → 760 으로 확장.
+        self.assertEqual(PW, 760)
+        self.assertEqual(CALC_W + PW, 1104)
 
     def test_expand_keeps_right_edge(self):
         x, y, w, h = app.panel_geometry(1000, 300, CALC_W, CALC_H, PW, True, WORK)
@@ -49,7 +50,7 @@ class TestPanelGeometry(unittest.TestCase):
         self.assertEqual((x, y, w, h), (1000 + CALC_W - (CALC_W + PW), 300, CALC_W + PW, CALC_H))
 
     def test_collapse_restores_calculator_position(self):
-        x, y, w, h = app.panel_geometry(364, 300, CALC_W + PW, CALC_H, PW, False, WORK)
+        x, y, w, h = app.panel_geometry(1000 - PW, 300, CALC_W + PW, CALC_H, PW, False, WORK)
         self.assertEqual((x, y, w, h), (1000, 300, CALC_W, CALC_H))
 
     def test_height_never_changes(self):

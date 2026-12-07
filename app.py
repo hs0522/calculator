@@ -71,10 +71,11 @@ COLLAPSED_H = 478
 DEFAULT_SIZE = (COLLAPSED_W, COLLAPSED_H)
 MIN_SIZE = (COLLAPSED_W, COLLAPSED_H)
 # 1회 체험 관리 사이드바 폭. 펼치면 이만큼 창이 왼쪽으로 넓어지고,
-# 오른쪽 계산기 끝 좌표는 그대로다(계산기 344 + 사이드바 636 = 980).
-TRIAL_PANEL_WIDTH = 636
+# 오른쪽 계산기 끝 좌표는 그대로다(계산기 344 + 사이드바 760 = 1104).
+# v1.1.6: 비고 열과 입력칸이 좁다는 요청으로 636 → 760 (왼쪽으로 124px 확장).
+TRIAL_PANEL_WIDTH = 760
 # 접힌 상태 창 폭의 상한. 사용자가 직접 늘린 폭은 존중하지만, 이보다 넓으면 사이드바를
-# 펼친 상태의 폭(980)이므로 접힌 폭으로 보지 않는다.
+# 펼친 상태의 폭(1104)이므로 접힌 폭으로 보지 않는다.
 MAX_COLLAPSED_W = COLLAPSED_W + 200
 REPO = "hs0522/calculator"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -835,7 +836,7 @@ class Widget:
         """저장된 창 크기를 복원하되, 카드가 잘리지 않는 최소 폭 아래로는 열지 않는다.
 
         v1.1.2 이전 상태 파일에는 316·336 같은 좁은 폭이 남아 있어, 그대로 열면
-        오른쪽 ✕ 버튼과 카드 테두리가 창 밖으로 잘렸다. 펼친 상태의 폭(980)이
+        오른쪽 ✕ 버튼과 카드 테두리가 창 밖으로 잘렸다. 펼친 상태의 폭(1104)이
         저장돼 있으면 접힌 기본 폭으로 되돌린다.
         """
         w = _as_screen_int(state.get("w"))
@@ -1469,10 +1470,10 @@ def selftest(strict: bool = False) -> int:
         ),
         # 1회 체험 관리 사이드바: 오른쪽 끝을 고정한 펼침·접힘과 화면 안 클램프.
         "사이드바 펼침·접힘": (
-            panel_geometry(1000, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (364, 300, 980, 478)
-            and panel_geometry(364, 300, 980, 478, TRIAL_PANEL_WIDTH, False, (0, 0, 1920, 1040)) == (1000, 300, 344, 478)
-            and panel_geometry(100, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (0, 300, 980, 478)
-            and panel_geometry(1900, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (940, 300, 980, 478)
+            panel_geometry(1000, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (240, 300, 1104, 478)
+            and panel_geometry(240, 300, 1104, 478, TRIAL_PANEL_WIDTH, False, (0, 0, 1920, 1040)) == (1000, 300, 344, 478)
+            and panel_geometry(100, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (0, 300, 1104, 478)
+            and panel_geometry(1900, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (816, 300, 1104, 478)
         ),
         "체험 관리 저장": trials_check(),
         # 취소 상태와 지난 체험 자동 미등록 판정, 비윈도우 한글 IME 안전성
