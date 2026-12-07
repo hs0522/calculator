@@ -492,6 +492,59 @@ class TrialStore:
         self.save(remain)
         return True
 
+    def import_many(self, records) -> dict:
+        """브라우저 localStorage 에 남은 기록을 옮겨 온다(v1.1.7).
+
+        앱이 브리지를 붙이지 못한 짧은 사이 화면이 localStorage 에 저장한 기록을
+        trials.json 으로 합친다. trials.json 이 우선이고, 이미 있는 건은 건드리지 않는다.
+        - 같은 id 가 이미 있으면 건너뛴다.
+        - 이름·날짜·시간이 같은 기록이 있으면 같은 건으로 보고 건너뛴다(두 번 옮겨도 늘지 않는다).
+        - 깨진 기록은 건너뛰고 나머지는 저장한다.
+        돌려주는 값: {"moved": 옮긴 수, "skipped": 건너뛴 수}
+        """
+        if records is None:
+            records = []
+        if not isinstance(records, (list, tuple)):
+            raise TrialError("옮길 기록을 읽지 못했습니다.")
+
+        items = self.load()
+        ids = {str(t.get("id") or "") for t in items}
+        stamps = {
+            (str(t.get("name") or ""), str(t.get("date") or ""), str(t.get("time") or ""))
+            for t in items
+        }
+        now = datetime.now().isoformat(timespec="seconds")
+        moved = 0
+        skipped = 0
+        for record in records:
+            if not isinstance(record, dict):
+                skipped += 1
+                continue
+            try:
+                clean = clean_trial(record)
+            except TrialError:
+                skipped += 1
+                continue
+            stamp = (clean["name"], clean["date"], clean["time"])
+            trial_id = str(record.get("id") or "").strip()
+            if (trial_id and trial_id in ids) or stamp in stamps:
+                skipped += 1
+                continue
+            clean.update(
+                {
+                    "id": trial_id or uuid.uuid4().hex,
+                    "created_at": str(record.get("created_at") or "") or now,
+                    "updated_at": now,
+                }
+            )
+            ids.add(clean["id"])
+            stamps.add(stamp)
+            items.append(clean)
+            moved += 1
+        if moved:
+            self.save(items)
+        return {"moved": moved, "skipped": skipped}
+
     def toggle(self, trial_id: str, field: str, now=None) -> dict:
         """입금(미입금↔완료) · 등록 뱃지 원클릭 변경.
 

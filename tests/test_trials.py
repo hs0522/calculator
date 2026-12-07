@@ -159,6 +159,35 @@ class TestStore(TrialStoreCase):
         self.assertEqual(names, ["나"])
         self.assertFalse(self.store.remove("없는ID"))
 
+    # v1.1.7: 브리지가 늦게 붙기 전 localStorage 에 남은 기록을 합친다 ----------
+    def test_import_many_adds_missing_records(self):
+        self.add(name="정하은")
+        result = self.store.import_many(
+            [
+                {"id": "tlocal", "name": "임시기록", "date": "2026-12-08", "time": "11:00",
+                 "phone": "010-1111-2222", "created_at": "2026-12-07T10:00:00"},
+                # 이미 있는 건(이름·날짜·시간이 같다)은 늘지 않는다.
+                {"name": "정하은", "date": "2026-12-07", "time": "11:00"},
+                {"name": "", "date": "2026-12-08"},          # 깨진 기록
+            ]
+        )
+        self.assertEqual(result, {"moved": 1, "skipped": 2})
+        names = sorted(t["name"] for t in self.store.load())
+        self.assertEqual(names, ["임시기록", "정하은"])
+        imported = [t for t in self.store.load() if t["name"] == "임시기록"][0]
+        self.assertEqual(imported["phone"], "01011112222")
+        self.assertEqual(imported["created_at"], "2026-12-07T10:00:00")
+
+    def test_import_many_twice_is_idempotent(self):
+        records = [{"name": "박민서", "date": "2026-12-09", "time": "19:00"}]
+        self.assertEqual(self.store.import_many(records), {"moved": 1, "skipped": 0})
+        self.assertEqual(self.store.import_many(records), {"moved": 0, "skipped": 1})
+        self.assertEqual(len(self.store.load()), 1)
+
+    def test_import_many_rejects_non_list(self):
+        with self.assertRaises(trials.TrialError):
+            self.store.import_many("nonsense")
+
     def test_toggle_paid_and_status(self):
         item = self.add(date="2099-12-07")
         self.assertTrue(self.store.toggle(item["id"], "paid")["paid"])

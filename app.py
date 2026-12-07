@@ -1275,6 +1275,26 @@ class Api:
             return {"ok": False, "error": f"변경하지 못했습니다. ({exc})"}
         return {"ok": True, "trials": trials.view_list(store.load())}
 
+    def trials_import(self, payload=None):
+        """브리지가 늦게 붙기 전 화면이 localStorage 에 남긴 기록을 trials.json 으로 합친다.
+
+        trials.json 이 우선이고, 이미 있는 건(같은 id 또는 이름·날짜·시간)은 건드리지 않는다.
+        """
+        records = (payload or {}).get("trials") if isinstance(payload, dict) else None
+        store = trials.TrialStore()
+        try:
+            result = store.import_many(records or [])
+        except trials.TrialError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"임시 기록을 옮기지 못했습니다. ({exc})"}
+        return {
+            "ok": True,
+            "trials": trials.view_list(store.load()),
+            "moved": result["moved"],
+            "skipped": result["skipped"],
+        }
+
     def check_update(self):
         return check_update()
 
@@ -1420,7 +1440,16 @@ def trials_check() -> bool:
                 return False
             store.remove(cancelled["id"])
             store.remove(new["id"])
-            return len(store.load()) == 1
+            # v1.1.7: 브리지가 늦게 붙기 전 localStorage 에 남은 기록을 합치는 길.
+            moved = store.import_many(
+                [
+                    {"name": "임시기록", "date": "2099-12-11", "time": "10:00", "phone": "010-9876-5432"},
+                    {"name": "정하은", "date": "2099-12-07", "time": "11:00"},  # 이미 있음
+                ]
+            )
+            if moved != {"moved": 1, "skipped": 1}:
+                return False
+            return len(store.load()) == 2
     except Exception:
         return False
 
@@ -1465,6 +1494,7 @@ def selftest(strict: bool = False) -> int:
                 "presets", "date_calc", "refund_calc", "copy", "get_window_state",
                 "set_on_top", "minimize", "close", "check_update", "open_release", "version",
                 "set_trials_panel", "trials_list", "trials_save", "trials_delete", "trials_toggle",
+                "trials_import",
                 "set_korean_ime",
             )
         ),

@@ -8,11 +8,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
 import tempfile
+import threading
 import unittest
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,6 +24,15 @@ sys.path.insert(0, ROOT)
 
 import app  # noqa: E402
 import trials  # noqa: E402
+
+WEB = os.path.join(ROOT, "web")
+
+try:  # 윈도우 CI 에는 없을 수 있다(없으면 그 테스트만 건너뛴다).
+    from playwright.sync_api import sync_playwright  # noqa: E402
+
+    HAVE_PLAYWRIGHT = True
+except Exception:  # noqa: BLE001
+    HAVE_PLAYWRIGHT = False
 
 WORK = (0, 0, 1920, 1040)
 LEFT_MONITOR_WORK = (-1920, 0, 0, 1040)
@@ -174,6 +187,43 @@ class TestTrialApi(unittest.TestCase):
     def test_toggle_unknown_field(self):
         item = self.save()["trials"][0]
         self.assertFalse(self.api.trials_toggle({"id": item["id"], "field": "name"})["ok"])
+
+    # v1.1.7: 브리지가 늦게 붙기 전 화면이 localStorage 에 남긴 기록 병합 ----------
+    def test_import_merges_local_records_without_duplicates(self):
+        self.save(name="정하은")           # trials.json 에 이미 있는 건
+        local = [
+            {"id": "tlocal", "kind": "personal", "name": "임시기록", "date": "2026-12-08",
+             "time": "11:00", "phone": "01011112222", "created_at": "2026-12-07T10:00:00"},
+            {"id": "tdup", "kind": "personal", "name": "정하은", "date": "2026-12-07", "time": "11:00"},
+        ]
+        out = self.api.trials_import({"trials": local})
+        self.assertTrue(out["ok"])
+        self.assertEqual((out["moved"], out["skipped"]), (1, 1))
+        self.assertEqual(sorted(t["name"] for t in out["trials"]), ["임시기록", "정하은"])
+        # 옮긴 기록은 원래 만든 시각을 그대로 살린다.
+        imported = [t for t in out["trials"] if t["name"] == "임시기록"][0]
+        self.assertEqual(imported["created_at"], "2026-12-07T10:00:00")
+
+    def test_import_twice_does_not_grow(self):
+        local = [{"kind": "group", "name": "박민서", "date": "2026-12-09", "time": "19:00"}]
+        first = self.api.trials_import({"trials": local})
+        second = self.api.trials_import({"trials": local})
+        self.assertEqual((first["moved"], second["moved"]), (1, 0))
+        self.assertEqual(second["skipped"], 1)
+        self.assertEqual(len(second["trials"]), 1)
+
+    def test_import_skips_broken_records(self):
+        out = self.api.trials_import(
+            {"trials": [{"name": ""}, "nonsense", {"name": "한지민", "date": "2026-12-10"}]}
+        )
+        self.assertTrue(out["ok"])
+        self.assertEqual((out["moved"], out["skipped"]), (1, 2))
+
+    def test_import_without_payload_is_safe(self):
+        out = self.api.trials_import()
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["trials"], [])
+        self.assertEqual(out["moved"], 0)
 
     def test_panel_toggle_without_window_is_safe(self):
         # 창이 아직 없을 때(부팅 전·테스트 환경)는 상태만 바꾸고 조용히 돌아온다.
@@ -363,6 +413,292 @@ class TestCancelledState(unittest.TestCase):
     def test_past_trial_uses_effective_status(self):
         self.assertIn("function effectiveStatus", self.html)
         self.assertIn("function isPast", self.html)
+
+
+class TestBridgeWaitFix(unittest.TestCase):
+    """v1.1.7: pywebview 5.4 는 로컬 HTML 도 http://127.0.0.1 로 서빙한다.
+
+    그래서 `http` 를 미리보기로 짐작해 브리지 대기를 100ms 로 줄이면 실제 앱에서
+    trials.json 대신 사라지는 localStorage 로 빠진다(호선 님 체험 기록이 빈 화면이 된 원인).
+    """
+
+    def setUp(self):
+        self.html = read_web()
+        self.panel = self.html[self.html.index("1회 체험 관리 사이드바") :]
+
+    def test_protocol_shortcut_is_gone(self):
+        self.assertNotIn("httpPreview ? 2 : 30", self.html)
+        self.assertNotIn("const tries =", self.panel)
+
+    def test_panel_waits_long_enough_for_bridge(self):
+        self.assertIn("const BRIDGE_WAIT_MS = 5000;", self.panel)
+        self.assertIn("waitForBridge(bridgeWaitMs())", self.panel)
+        # 미리보기용 테스트에서만 대기 시간을 줄일 수 있다.
+        self.assertIn("window.__PILATES_BRIDGE_WAIT_MS", self.panel)
+
+    def test_panel_takes_late_bridge(self):
+        self.assertIn('window.addEventListener("pywebviewready", () => { void onBridgeReady(); });', self.panel)
+        self.assertIn("state.usingLocal", self.panel)
+        self.assertIn('call("trials_import"', self.panel)
+        self.assertIn("function syncFromBridge", self.panel)
+
+    def test_failed_bridge_call_is_loud(self):
+        # 읽기 실패는 목록을 비우지 않고, 쓰기 실패는 임시 저장으로 갈라지지 않게 막고 알린다.
+        self.assertIn('if (!out || !out.ok || !Array.isArray(out.trials)) {', self.panel)
+        self.assertIn("const LOCAL_WRITE_BLOCKED", self.panel)
+        self.assertEqual(self.panel.count("showToast(LOCAL_WRITE_BLOCKED, true);"), 3)
+
+
+class TestDefaultClockTab(unittest.TestCase):
+    """앱을 켜면 `만료일` 이 아니라 `현재시간` 탭이 먼저 뜬다."""
+
+    def setUp(self):
+        self.html = read_web()
+
+    def test_clock_button_is_active_in_markup(self):
+        bar = TestWebStructure.section(self.html, '<header class="bar"', "</header>")
+        self.assertIn('<button class="seg-btn is-active" data-tab="clock" type="button">현재시간</button>', bar)
+        self.assertNotIn('class="seg-btn is-active" data-tab="date"', bar)
+
+    def test_clock_panel_is_the_visible_one(self):
+        self.assertIn('<main id="main" class="is-clock">', self.html)
+        self.assertIn('<section class="clockface" id="panel-clock">', self.html)
+        # 다른 탭 내용은 첫 프레임부터 감춰 둔다(잠깐 산작이지 않게).
+        self.assertIn('<section class="result" id="result-panel" hidden>', self.html)
+        self.assertIn('<div class="startblock" id="panel-date" hidden>', self.html)
+        self.assertIn('<section class="card" id="membership" hidden>', self.html)
+        self.assertIn('<div class="rows" id="date-block" hidden>', self.html)
+
+    def test_script_starts_on_clock(self):
+        self.assertIn('let tab = "clock";', self.html)
+        self.assertIn('switchTab("clock");', self.html)
+
+
+# ---------------------------------------------------------------------------
+# 실제 브라우저(Playwright)로 늦게 붙는 브리지를 재현한다.
+# pywebview 5.4 와 같이 http://127.0.0.1:<포트> 에서 web/index.html 을 서빙한다.
+# ---------------------------------------------------------------------------
+
+LOCAL_RECORD = {
+    "id": "tlocal1", "kind": "personal", "instructor": "김태희", "manager": "박실장",
+    "date": "2026-12-08", "time": "11:00", "name": "임시기록", "phone": "01011112222",
+    "memo": "브리지 없이 저장", "paid": False, "status": "pre",
+    "created_at": "2026-12-07T10:00:00", "updated_at": "2026-12-07T10:00:00",
+}
+
+JSON_RECORDS = [
+    {"id": "a1", "kind": "group", "instructor": "", "manager": "박실장", "date": "2026-12-09",
+     "time": "19:00", "name": "정하은", "phone": "01077401290", "memo": "",
+     "paid": False, "status": "pre"},
+    {"id": "a2", "kind": "personal", "instructor": "김태희", "manager": "", "date": "2026-12-10",
+     "time": "10:00", "name": "박민서", "phone": "", "memo": "",
+     "paid": True, "status": "registered"},
+]
+
+BRIDGE_MOCK = """
+(trialsJson) => {
+  const trials = trialsJson.map((t) => Object.assign({}, t));
+  window.__calls = [];
+  const stamp = (x) => [x.name, x.date, x.time].join("|");
+  window.pywebview = {api: {
+    presets: () => ({ok: true, presets: []}),
+    trials_list: () => {
+      window.__calls.push("trials_list");
+      return {ok: true, trials: trials.slice(), counts: {}, today: "2026-12-07"};
+    },
+    trials_import: (payload) => {
+      window.__calls.push("trials_import");
+      let moved = 0, skipped = 0;
+      ((payload && payload.trials) || []).forEach((t) => {
+        if (trials.some((x) => stamp(x) === stamp(t))) { skipped += 1; return; }
+        trials.push(Object.assign({}, t, {id: "m" + trials.length}));
+        moved += 1;
+      });
+      return {ok: true, trials: trials.slice(), moved: moved, skipped: skipped};
+    },
+    trials_save: () => ({ok: true, trials: trials.slice()}),
+    trials_toggle: () => ({ok: true, trials: trials.slice()}),
+    trials_delete: () => ({ok: true, trials: trials.slice()}),
+    set_trials_panel: () => ({ok: true, open: true}),
+    set_korean_ime: () => false,
+    get_window_state: () => ({always_on_top: true}),
+    check_update: () => ({ok: true, available: false}),
+  }};
+  return Object.keys(window.pywebview.api).length;
+}
+"""
+
+FIRE_READY = "window.dispatchEvent(new Event('pywebviewready'))"
+
+
+class _QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):  # 조용히
+        pass
+
+
+class TestLateBridgeInBrowser(unittest.TestCase):
+    """http origin 에서 브리지가 늦게 붙어도 trials.json 을 읽고, 임시 기록을 잃지 않는다."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not HAVE_PLAYWRIGHT:
+            raise unittest.SkipTest("Playwright 가 설치되어 있지 않습니다")
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(_QuietHandler, directory=WEB))
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.pw = None
+        cls.browser = None
+        try:
+            cls.pw = sync_playwright().start()
+            cls.browser = cls.pw.chromium.launch()
+        except Exception as exc:  # noqa: BLE001
+            cls._shutdown()
+            raise unittest.SkipTest(f"브라우저를 띄우지 못했습니다: {exc}")
+
+    @classmethod
+    def _shutdown(cls):
+        if getattr(cls, "browser", None) is not None:
+            try:
+                cls.browser.close()
+            except Exception:  # noqa: BLE001
+                pass
+            cls.browser = None
+        if getattr(cls, "pw", None) is not None:
+            try:
+                cls.pw.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            cls.pw = None
+        httpd = getattr(cls, "httpd", None)
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+                httpd.server_close()
+            except Exception:  # noqa: BLE001
+                pass
+            cls.httpd = None
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._shutdown()
+
+    def setUp(self):
+        self.context = self.browser.new_context(viewport={"width": 1104, "height": 478})
+        self.page = self.context.new_page()
+        self.errors = []
+        self.page.on("pageerror", lambda e: self.errors.append(str(e)))
+
+    def tearDown(self):
+        self.context.close()
+
+    # ---------- 도우미 ----------
+    def open_page(self, init_script=None, wait_loaded=True):
+        if init_script:
+            self.page.add_init_script(init_script)
+        self.page.goto(f"http://127.0.0.1:{self.port}/index.html")
+        if wait_loaded:
+            self.page.wait_for_function(
+                "window.__trials && window.__trials.state.loaded === true", timeout=10000
+            )
+        return self.page
+
+    def inject_bridge(self):
+        self.page.evaluate(BRIDGE_MOCK, JSON_RECORDS)
+
+    def names(self):
+        return sorted(self.page.evaluate("window.__trials.state.all.map((t) => t.name)"))
+
+    def local_items(self):
+        return self.page.evaluate("JSON.parse(localStorage.getItem('pilates.trials.v1') || '[]')")
+
+    # ---------- 테스트 ----------
+    def test_bridge_after_100ms_is_used(self):
+        """v1.1.6 은 http 라는 이유로 100ms 만 기다려 이 순간 이미 localStorage 로 갔다."""
+        page = self.open_page(wait_loaded=False)   # 부팅이 도는 동안
+        page.wait_for_timeout(250)                 # 100ms 를 훌쩍 넘은 뒤에 브리지가 붙는다
+        self.inject_bridge()
+        page.wait_for_function(
+            "window.__trials && window.__trials.state.loaded === true"
+            " && window.__trials.state.usingLocal === false",
+            timeout=10000,
+        )
+        self.assertEqual(self.names(), ["박민서", "정하은"])
+        # 브리지가 붙기 전에 localStorage 에 아무것도 쓰지 않았다.
+        self.assertIsNone(page.evaluate("localStorage.getItem('pilates.trials.v1')"))
+        self.assertEqual(self.errors, [])
+
+    def test_late_event_swaps_to_json_and_keeps_typed_record(self):
+        seed = json.dumps(json.dumps([LOCAL_RECORD], ensure_ascii=False))
+        page = self.open_page(
+            "window.__PILATES_BRIDGE_WAIT_MS = 0;\n"
+            "try { localStorage.setItem('pilates.trials.v1', %s); } catch (e) {}" % seed
+        )
+        self.assertTrue(page.evaluate("window.__trials.state.usingLocal"))
+        self.assertEqual(self.names(), ["임시기록"])
+
+        self.inject_bridge()
+        page.evaluate(FIRE_READY)
+        page.wait_for_function("window.__trials.state.usingLocal === false", timeout=8000)
+
+        self.assertIn("trials_list", page.evaluate("window.__calls"))
+        self.assertIn("trials_import", page.evaluate("window.__calls"))
+        # trials.json 이 우선이고, 그사이 적은 임시기록도 합쳐진다(덮어쓰지 않는다).
+        self.assertEqual(self.names(), ["박민서", "임시기록", "정하은"])
+        self.assertEqual(self.local_items(), [])
+
+        page.click("#t-open")
+        page.wait_for_selector("#t-body .trow", timeout=5000)
+        self.assertEqual(page.eval_on_selector_all("#t-body .trow", "els => els.length"), 3)
+        self.assertIn("임시기록", page.inner_text("#t-body"))
+        self.assertEqual(self.errors, [])
+
+    def test_repeated_event_does_not_duplicate(self):
+        seed = json.dumps(json.dumps([LOCAL_RECORD], ensure_ascii=False))
+        page = self.open_page(
+            "window.__PILATES_BRIDGE_WAIT_MS = 0;\n"
+            "try { localStorage.setItem('pilates.trials.v1', %s); } catch (e) {}" % seed
+        )
+        self.inject_bridge()
+        page.evaluate(FIRE_READY)
+        page.wait_for_function("window.__trials.state.usingLocal === false", timeout=8000)
+        page.evaluate(FIRE_READY)
+        page.wait_for_timeout(400)
+        self.assertEqual(self.names(), ["박민서", "임시기록", "정하은"])
+        self.assertEqual(page.evaluate("window.__calls").count("trials_list"), 1)
+
+    def test_no_bridge_keeps_preview_local_storage(self):
+        """브리지가 없는 미리보기(dev_server)는 그대로 localStorage 로 동작한다."""
+        seed = json.dumps(json.dumps([LOCAL_RECORD], ensure_ascii=False))
+        page = self.open_page(
+            "window.__PILATES_BRIDGE_WAIT_MS = 0;\n"
+            "try { localStorage.setItem('pilates.trials.v1', %s); } catch (e) {}" % seed
+        )
+        self.assertTrue(page.evaluate("window.__trials.state.usingLocal"))
+        page.click("#t-open")
+        page.wait_for_selector("#t-body .trow", timeout=5000)
+        self.assertEqual(self.names(), ["임시기록"])
+        self.assertEqual(self.errors, [])
+
+    def test_clock_tab_is_open_on_start_with_fitted_width(self):
+        page = self.open_page("window.__PILATES_BRIDGE_WAIT_MS = 0;")
+        page.wait_for_function(
+            "document.fonts && document.fonts.status === 'loaded'", timeout=10000
+        )
+        page.wait_for_timeout(200)
+        self.assertEqual(page.evaluate("document.querySelector('.seg-btn.is-active').dataset.tab"), "clock")
+        self.assertFalse(page.evaluate("document.getElementById('panel-clock').hidden"))
+        self.assertTrue(page.evaluate("document.getElementById('result-panel').hidden"))
+        self.assertTrue(page.evaluate("document.getElementById('membership').hidden"))
+        # 폰트가 붙은 뒤 fitClockWidth 가 실제로 잰 값(자간·크기)을 남겼는지.
+        self.assertTrue(page.evaluate("document.getElementById('clock-date').style.fontSize").endswith("px"))
+        self.assertNotEqual(page.evaluate("document.getElementById('clock-date').textContent").strip(), "—")
+
+        page.click("button[data-tab='date']")
+        page.wait_for_timeout(150)
+        self.assertFalse(page.evaluate("document.getElementById('result-panel').hidden"))
+        self.assertTrue(page.evaluate("document.getElementById('panel-clock').hidden"))
+        self.assertEqual(page.evaluate("document.querySelector('.seg-btn.is-active').dataset.tab"), "date")
 
 
 if __name__ == "__main__":

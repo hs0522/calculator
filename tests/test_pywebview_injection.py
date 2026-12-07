@@ -26,6 +26,8 @@ EXPECTED_FUNCS = {
     "check_update", "open_release", "presets", "date_calc", "refund_calc", "copy",
     # 1회 체험 관리 사이드바 (v1.1.0)
     "set_trials_panel", "trials_list", "trials_save", "trials_delete", "trials_toggle",
+    # 브리지가 늦게 붙기 전 localStorage 에 남은 기록 병합 (v1.1.7)
+    "trials_import",
     # 한글 IME (v1.1.5)
     "set_korean_ime",
 }

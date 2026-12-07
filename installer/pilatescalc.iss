@@ -6,7 +6,7 @@
 #define AppExe "PilatesCalc.exe"
 
 #ifndef AppVersion
-  #define AppVersion "1.1.6"
+  #define AppVersion "1.1.7"
 #endif
 
 #ifndef SourceDir

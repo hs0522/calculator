@@ -505,8 +505,8 @@
   <header class="bar" id="dragbar">
     <div class="drag pywebview-drag-region" title="창 이동"></div>
     <nav class="seg">
-      <button class="seg-btn" data-tab="clock" type="button">현재시간</button>
-      <button class="seg-btn is-active" data-tab="date" type="button">만료일</button>
+      <button class="seg-btn is-active" data-tab="clock" type="button">현재시간</button>
+      <button class="seg-btn" data-tab="date" type="button">만료일</button>
       <button class="seg-btn" data-tab="refund" type="button">환불</button>
     </nav>
     <div class="win">
@@ -523,8 +523,8 @@
     </div>
   </header>
 
-  <main id="main" class="is-date">
-    <section class="clockface" id="panel-clock" hidden>
+  <main id="main" class="is-clock">
+    <section class="clockface" id="panel-clock">
       <div class="clock-card">
         <p class="clock-date" id="clock-date">—</p>
         <p class="clock-time"><span id="clock-hm">00:00</span><span class="sec" id="clock-sec">:00</span></p>
@@ -543,14 +543,14 @@
       </div>
     </section>
 
-    <section class="result" id="result-panel">
+    <section class="result" id="result-panel" hidden>
       <div class="hero">
         <p class="rlabel" id="r-label">만료일</p>
         <p class="big is-empty" id="big">—</p>
         <p class="sub" id="sub"></p>
       </div>
       <div class="kpis" id="facts"></div>
-      <div class="startblock" id="panel-date">
+      <div class="startblock" id="panel-date" hidden>
         <span class="startlbl">시작일</span>
         <div class="inline">
           <input id="d-start" type="date">
@@ -566,12 +566,12 @@
       </div>
     </section>
 
-    <section class="card" id="membership">
+    <section class="card" id="membership" hidden>
       <div class="card-head">
         <span class="card-title">회원권</span>
         <span class="hint" id="rate-note"></span>
       </div>
-      <div class="rows" id="date-block">
+      <div class="rows" id="date-block" hidden>
         <div class="mrow" data-kind="group">
           <div class="mrow-head">
             <span class="mkind">6:1 그룹</span>
@@ -788,7 +788,7 @@
   }
 
   let PRESETS = [];
-  let tab = "date";
+  let tab = "clock";                                  // 앱을 켜면 현재시간 탭이 먼저 뜬다
   let receiptText = "";
   // 만료일 탭: 종류별 기간(개월·주) 스테퍼 / 환불 탭: 종류별 사용 횟수(회) 스테퍼
   const state = {
@@ -1378,8 +1378,10 @@
   async function init() {
     bind();
     tickClock();
-    // Pretendard 웹폰트가 실제로 붙은 뒤 다시 재야 자간이 정확히 맞는다(첫 프레임은 대체 글꼴일 수 있음).
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitClockWidth);
+    // Pretendard 웹폰트가 실제로 붙은 뒤 딱 한 번 다시 잰다(첫 측정은 대체 글꼴 폭일 수 있음).
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => { if (tab === "clock") fitClockWidth(); });
+    }
     dStart.value = todayISO();
     // 내장 프리셋으로 즉시 화면을 그린다(브리지를 기다리지 않는다).
     PRESETS = localPresets().presets;
@@ -1393,7 +1395,7 @@
     }
     syncPresetRows();
     renderChips();
-    switchTab("date");
+    switchTab("clock");
     initWindowState();
 
     // 브리지가 붙어 있으면 파이썬 쪽 프리셋으로 목록을 한 번 맞춘다(내용은 같다).
@@ -1460,6 +1462,7 @@
   const state = {
     all: [], kinds: [], status: "all", query: "",
     editing: "", open: false, loaded: false, busy: false,
+    usingLocal: false, loading: false,
     armed: "", armedTimer: 0,
   };
 
@@ -1588,9 +1591,33 @@
   }
 
   // ---------- 브리지 / 저장소 ----------
+  // pywebview 5.4 는 로컬 HTML 을 http://127.0.0.1:<랜덤포트>/index.html 로 서빙한다.
+  // 그래서 "http 면 미리보기"라고 짐작하면 안 된다(v1.1.6 까지의 버그) — 실제 윈도우 앱도
+  // http 로 뜨므로, 브리지가 붙을 때까지 충분히 기다리고 늦게 붙는 것도 pywebviewready 로 받는다.
+  const BRIDGE_WAIT_MS = 5000;   // pywebviewready 전에 api 가 채워지길 기다리는 시간
+  const BRIDGE_POLL_MS = 50;
+  const LOCAL_WRITE_BLOCKED = "저장 연결이 끊겼습니다. 앱을 다시 열어 주세요.";
+
   function bridge() {
     const w = window.pywebview;
     return (w && w.api && typeof w.api.trials_list === "function") ? w.api : null;
+  }
+
+  // Playwright 테스트에서만 값을 줄인다. 없으면 5초 그대로 기다린다.
+  function bridgeWaitMs() {
+    const override = Number(window.__PILATES_BRIDGE_WAIT_MS);
+    return Number.isFinite(override) && override >= 0 ? override : BRIDGE_WAIT_MS;
+  }
+
+  // pywebview 는 window.pywebview 를 먼저 만들고 api 함수를 나중에 채운다(finish.js).
+  // 그래서 api 함수가 실제로 붙었는지 50ms 간격으로 직접 확인한다.
+  async function waitForBridge(timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (!bridge()) {
+      if (Date.now() >= deadline) return null;
+      await sleep(BRIDGE_POLL_MS);
+    }
+    return bridge();
   }
 
   async function call(name, arg) {
@@ -1599,7 +1626,7 @@
     try {
       return arg === undefined ? await api[name]() : await api[name](arg);
     } catch (e) {
-      return null;
+      return {ok: false, error: "앱 저장소와 연결이 끊겼습니다."};
     }
   }
 
@@ -1799,13 +1826,18 @@
         return;
       }
       state.all = out.trials || [];
-    } else {
+    } else if (state.usingLocal) {
       try {
         state.all = localUpsert(payload);
       } catch (err) {
         showToast((err && err.message) || "저장하지 못했습니다", true);
         return;
       }
+    } else {
+      // trials.json 에서 읽어 둔 상태라면 브리지 없이 localStorage 에 쓰지 않는다
+      // (앱을 끄면 사라지는 임시 저장으로 갈라지지 않게).
+      showToast(LOCAL_WRITE_BLOCKED, true);
+      return;
     }
     resetForm();
     render();
@@ -1829,7 +1861,7 @@
         return;
       }
       state.all = out.trials || [];
-    } else {
+    } else if (state.usingLocal) {
       const items = readLocal();
       const index = items.findIndex((t) => t.id === id);
       if (index < 0) return;
@@ -1838,6 +1870,9 @@
       items[index].updated_at = nowStamp();
       writeLocal(items);
       state.all = items;
+    } else {
+      showToast(LOCAL_WRITE_BLOCKED, true);
+      return;
     }
     render();
   }
@@ -1862,10 +1897,13 @@
         return;
       }
       state.all = out.trials || [];
-    } else {
+    } else if (state.usingLocal) {
       const items = readLocal().filter((t) => t.id !== id);
       writeLocal(items);
       state.all = items;
+    } else {
+      showToast(LOCAL_WRITE_BLOCKED, true);
+      return;
     }
     if (state.editing === id) resetForm();
     render();
@@ -1996,27 +2034,118 @@
   $("t-open").addEventListener("click", () => setPanel(true));
 
   // ---------- 시작 ----------
-  async function load() {
-    if (state.loaded) return;
-    if (bridge()) {
-      const out = await call("trials_list");
-      state.all = (out && out.ok && out.trials) ? out.trials : [];
-    } else {
-      state.all = readLocal();
-    }
+  // 저장소 우선순위: pywebview 브리지(trials.json) > localStorage(미리보기·임시).
+  // 브리지가 늦게 붙어 잠시 localStorage 에 쓰게 되더라도, 붙는 즉시 trials.json 을 다시 읽고
+  // 그사이 넣은 기록은 옮겨 합친다(덮어쓰지 않는다).
+  function loadLocal() {
+    state.all = readLocal();
+    state.usingLocal = true;
     state.loaded = true;
   }
 
-  async function boot() {
-    // pywebview 는 api 객체를 늦게 채운다 → 잠깐 기다렸다가 목록을 미리 읽어 둔다.
-    buildTimeOptions();
-    const httpPreview = window.location.protocol.indexOf("http") === 0;
-    const tries = httpPreview ? 2 : 30;
-    for (let i = 0; i < tries && !bridge(); i += 1) await sleep(50);
-    await load();
-    resetForm();
+  async function loadBridge() {
+    const out = await call("trials_list");
+    if (!out || !out.ok || !Array.isArray(out.trials)) {
+      // 읽지 못했을 때 목록을 비우지 않는다(기록이 사라진 것처럼 보이면 안 된다).
+      return false;
+    }
+    state.all = out.trials;
+    state.usingLocal = false;
+    state.loaded = true;
+    return true;
+  }
+
+  const stampKey = (t) => [String((t && t.name) || ""), String((t && t.date) || ""), String((t && t.time) || "")].join("|");
+
+  // 브리지 없이 localStorage 에 저장해 둔 기록을 trials.json 으로 옮긴다.
+  // trials.json 이 우선이고, 이미 있는 건(같은 id 또는 이름·날짜·시간)은 건드리지 않는다.
+  async function migrateLocal() {
+    const local = readLocal();
+    if (!local.length) return {moved: 0, left: 0, error: ""};
+    const knownIds = new Set(state.all.map((t) => String(t.id || "")));
+    const knownStamps = new Set(state.all.map(stampKey));
+    const pending = local.filter((t) => t && !knownIds.has(String(t.id || "")) && !knownStamps.has(stampKey(t)));
+    if (!pending.length) {
+      writeLocal([]);                         // 이미 trials.json 에 있는 사본뿐이다
+      return {moved: 0, left: 0, error: ""};
+    }
+    const out = await call("trials_import", {trials: pending});
+    if (!out || !out.ok || !Array.isArray(out.trials)) {
+      return {moved: 0, left: local.length, error: (out && out.error) || "임시 기록을 옮기지 못했습니다."};
+    }
+    state.all = out.trials;
+    // 옮겨진 기록만 임시 저장에서 지운다(못 옮긴 건 다음에 다시 시도한다).
+    const saved = new Set(state.all.map(stampKey));
+    const left = local.filter((t) => !saved.has(stampKey(t)));
+    writeLocal(left);
+    return {moved: out.moved || 0, left: left.length, error: ""};
+  }
+
+  let migrating = null;
+  function migrateLocalOnce() {
+    if (!migrating) {
+      migrating = migrateLocal()
+        .catch(() => ({moved: 0, left: 0, error: "임시 기록을 옮기지 못했습니다."}))
+        .then((result) => {
+          // 못 옮긴 기록이 남았으면 다음 기회에 다시 시도한다.
+          if (result && result.left) migrating = null;
+          return result;
+        });
+    }
+    return migrating;
+  }
+
+  // trials.json 을 다시 읽고, 임시 저장에 남은 기록을 합친다. 실패하면 기존 목록을 그대로 둔다.
+  async function syncFromBridge() {
+    if (!(await loadBridge())) {
+      showToast("체험 기록을 불러오지 못했습니다", true);
+      return false;
+    }
+    const moved = await migrateLocalOnce();
+    if (moved.moved) showToast(moved.moved + "건을 저장했습니다");
+    else if (moved.left) showToast(moved.error || "임시 기록 " + moved.left + "건을 옮기지 못했습니다", true);
+    return true;
+  }
+
+  // pywebview 가 window.pywebview 를 늦게 주입하면 pywebviewready 가 온다.
+  async function onBridgeReady() {
+    if (!bridge()) return;
+    if (state.loading) return;                       // boot 가 이미 브리지를 쓰고 있다
+    if (state.loaded && !state.usingLocal) return;   // 이미 trials.json 을 읽었다
+    await syncFromBridge();
     render();
   }
+
+  async function load() {
+    if (bridge()) {
+      if (!state.loaded || state.usingLocal) await syncFromBridge();
+      return;
+    }
+    if (!state.loaded) loadLocal();
+  }
+
+  let booting = false;
+  async function boot() {
+    if (booting) return;
+    booting = true;
+    buildTimeOptions();
+    resetForm();
+    render();
+    state.loading = true;
+    try {
+      // pywebview 는 로컬 HTML 도 http 로 서빙하므로 프로토콜로 미리보기를 가르지 않는다.
+      // api 가 붙을 때까지 충분히(5초) 기다린 뒤에만 임시 저장으로 넘어간다.
+      const api = await waitForBridge(bridgeWaitMs());
+      if (api) await syncFromBridge();
+      else loadLocal();
+    } finally {
+      state.loading = false;
+      booting = false;
+      render();
+    }
+  }
+
+  window.addEventListener("pywebviewready", () => { void onBridgeReady(); });
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
@@ -2025,6 +2154,7 @@
   window.__trials = {
     state: state, refresh: render, effectiveStatus: effectiveStatus, nextStatus: nextStatus,
     isPast: isPast, timeValues: timeValues, fillForm: fillForm, resetForm: resetForm,
+    bridge: bridge, load: load, stampKey: stampKey,
   };
 })();
 </script>
