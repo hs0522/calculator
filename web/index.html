@@ -320,10 +320,10 @@
     background-repeat:no-repeat; background-position:right 8px center;
   }
   .fld.dt{padding-right:6px; font-size:10.5px;}
-  .fld.tm{
-    padding-right:21px; font-size:10.5px; font-variant-numeric:tabular-nums;
-    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23A7AAB5' stroke-width='1.5' stroke-linecap='round'><circle cx='8' cy='8' r='5.6'/><path d='M8 5.2V8l2 1.2'/></svg>");
-    background-repeat:no-repeat; background-position:right 7px center;
+  /* 시간은 직접 타이핑하지 않고 30분 단위 목록에서 고른다(기본 10:00). */
+  select.fld.tm{
+    padding-right:20px; font-size:10.5px; font-variant-numeric:tabular-nums;
+    text-overflow:ellipsis;
   }
   .tform-actions{flex:0 0 56px; display:flex; flex-direction:column; gap:6px;}
   .tbtn{
@@ -409,6 +409,8 @@
   .b-st-registered{background:#EAE9FD; color:#5B5FE9;}
   .b-st-thinking{background:#F3F1FB; color:#6F6A8C;}
   .b-st-none{background:#F1F2F6; color:#7A7E8C;}
+  .b-st-cancelled{background:#F1F2F6; color:#8A91A2;}
+  .b-paid-cancelled{background:#F1F2F6; color:#8A91A2;}
   .del{
     width:20px; height:20px; border:0; border-radius:999px; background:transparent; color:#C2C5CF;
     font:inherit; font-size:11px; line-height:1; cursor:pointer; display:grid; place-items:center;
@@ -448,7 +450,9 @@
           <input class="fld" id="t-instructor" maxlength="20" placeholder="강사명" aria-label="강사명">
           <input class="fld" id="t-manager" maxlength="20" placeholder="담당자" aria-label="담당자">
           <input class="fld dt" id="t-date" type="date" aria-label="체험 날짜">
-          <input class="fld tm" id="t-time" inputmode="numeric" maxlength="5" placeholder="15:00" aria-label="체험 시간">
+          <select class="fld tm" id="t-time" aria-label="체험 시간">
+            <option value="10:00" selected>10:00</option>
+          </select>
         </div>
         <div class="tline r2">
           <input class="fld" id="t-name" maxlength="30" placeholder="이름" aria-label="이름">
@@ -1443,8 +1447,13 @@
   const toastEl = $("toast");
 
   const KIND_LBL = {personal: "개인", group: "그룹"};
-  const STATUS_CYCLE = ["pre", "registered", "thinking", "none"];
-  const STATUS_LBL = {pre: "체험전", registered: "등록완료", thinking: "고민중", none: "미등록"};
+  const STATUS_CYCLE = ["pre", "registered", "thinking", "none", "cancelled"];
+  // 이미 지난 체험은 다시 `체험전`으로 돌아가지 않는다.
+  const STATUS_PAST_CYCLE = ["registered", "thinking", "none", "cancelled"];
+  const STATUS_LBL = {pre: "체험전", registered: "등록완료", thinking: "고민중", none: "미등록", cancelled: "취소"};
+  // 시간 선택: 07:00~22:00 30분 단위, 기본 10:00
+  const TIME_START = 7 * 60, TIME_END = 22 * 60, TIME_STEP = 30, DEFAULT_TIME = "10:00";
+  const KOREAN_FIELDS = ["name", "instructor", "manager", "memo"];
   const LS_KEY = "pilates.trials.v1";
   const MAX = {name: 30, memo: 120, staff: 20};
 
@@ -1486,6 +1495,88 @@
   const cleanText = (v, max) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, max);
   const ESC_MAP = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ESC_MAP[c]);
+
+  // ---------- 지난 체험 판정 · 화면 상태 ----------
+  function trialDate(t) {
+    const day = String((t && t.date) || "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+    let at = String((t && t.time) || "").trim() || "00:00";
+    if (!/^\d{1,2}:\d{2}$/.test(at)) at = "00:00";
+    if (at.length === 4) at = "0" + at;
+    const when = new Date(day + "T" + at);
+    return isNaN(when.getTime()) ? null : when;
+  }
+
+  function isPast(t) {
+    const when = trialDate(t);
+    return !!when && when.getTime() < Date.now();
+  }
+
+  // 저장된 상태가 `체험전`인데 체험일시가 지났으면 `미등록`으로 보여 준다.
+  // 사용자가 직접 고른 등록완료·고민중·미등록·취소는 그대로 둔다.
+  function effectiveStatus(t) {
+    const st = t && STATUS_CYCLE.indexOf(t.status) >= 0 ? t.status : "pre";
+    if (st === "pre" && isPast(t)) return "none";
+    return st;
+  }
+
+  function nextStatus(t) {
+    const cycle = isPast(t) ? STATUS_PAST_CYCLE : STATUS_CYCLE;
+    const at = cycle.indexOf(effectiveStatus(t));
+    return cycle[(at + 1) % cycle.length];
+  }
+
+  // ---------- 시간 선택 ----------
+  function timeLabel(minutes) {
+    return pad2(Math.floor(minutes / 60)) + ":" + pad2(minutes % 60);
+  }
+
+  function timeValues() {
+    const out = [];
+    for (let m = TIME_START; m <= TIME_END; m += TIME_STEP) out.push(timeLabel(m));
+    return out;
+  }
+
+  function hasTimeOption(value) {
+    if (!IN.time || !IN.time.options) return false;
+    for (let i = 0; i < IN.time.options.length; i += 1) {
+      if (IN.time.options[i].value === value) return true;
+    }
+    return false;
+  }
+
+  // 30분 단위가 아닌 예전 기록(예: 14:20)도 값이 사라지지 않게 임시 항목을 넣는다.
+  function ensureTimeOption(value) {
+    if (!value || hasTimeOption(value)) return;
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = value;
+    opt.dataset.temp = "1";
+    IN.time.appendChild(opt);
+  }
+
+  function pruneTempTimeOptions(keep) {
+    if (!IN.time || !IN.time.options) return;
+    Array.prototype.slice.call(IN.time.options).forEach((opt) => {
+      if (opt.dataset && opt.dataset.temp === "1" && opt.value !== keep) opt.remove();
+    });
+  }
+
+  function setTimeValue(value) {
+    if (!IN.time) return;
+    const v = String(value == null ? "" : value).trim() || DEFAULT_TIME;
+    ensureTimeOption(v);
+    IN.time.value = v;
+    if (IN.time.value !== v) IN.time.value = DEFAULT_TIME;
+  }
+
+  function buildTimeOptions() {
+    if (!IN.time || IN.time.tagName !== "SELECT") return;
+    IN.time.innerHTML = timeValues()
+      .map((v) => '<option value="' + v + '"' + (v === DEFAULT_TIME ? " selected" : "") + ">" + v + "</option>")
+      .join("");
+    setTimeValue(DEFAULT_TIME);
+  }
 
   function showToast(text, isError) {
     if (!toastEl) return;
@@ -1587,8 +1678,10 @@
     const day = todayISO();
     const counts = {today: items.filter((t) => t.date === day).length, total: items.length};
     if (state.status === "today") items = items.filter((t) => t.date === day);
-    else if (state.status === "unpaid") items = items.filter((t) => !t.paid);
-    else if (state.status === "unregistered") items = items.filter((t) => t.status === "none");
+    else if (state.status === "unpaid") {
+      // 취소한 건은 받을 돈이 없으니 미입금 목록에서 뺀다.
+      items = items.filter((t) => !t.paid && effectiveStatus(t) !== "cancelled");
+    } else if (state.status === "unregistered") items = items.filter((t) => effectiveStatus(t) === "none");
     // 위가 최신, 아래가 오래된 순
     items = items.slice().sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
     return {items: items, counts: counts};
@@ -1599,15 +1692,18 @@
     const isToday = t.date === todayISO();
     const md = String(t.date || "").slice(5).replace("-", ".");
     const kind = t.kind === "group" ? "group" : "personal";
-    const st = STATUS_CYCLE.indexOf(t.status) >= 0 ? t.status : "pre";
+    const st = effectiveStatus(t);
+    const paidCancelled = st === "cancelled";
     const phone = t.phone_text || formatPhone(t.phone);
     const cls = "trow" + (isToday ? " is-today" : "") + (t.id === state.editing ? " is-editing" : "");
     return '<div class="' + cls + '" data-id="' + esc(t.id) + '">' +
       '<div class="c c-date"><b>' + esc(md) + "</b>" + (t.time ? "<span>" + esc(t.time) + "</span>" : "") + "</div>" +
       '<div class="c"><span class="badge b-' + kind + '">' + KIND_LBL[kind] + "</span></div>" +
       '<div class="c c-name"><b>' + esc(t.name) + "</b>" + (phone ? "<span>" + esc(phone) + "</span>" : "") + "</div>" +
-      '<div class="c"><button type="button" class="badge act ' + (t.paid ? "b-paid-yes" : "b-paid-no") +
-        '" data-act="paid">' + (t.paid ? "완료" : "미입금") + "</button></div>" +
+      '<div class="c"><button type="button" class="badge act ' +
+        (paidCancelled ? "b-paid-cancelled" : (t.paid ? "b-paid-yes" : "b-paid-no")) +
+        '" data-act="paid"' + (paidCancelled ? ' title="등록여부가 취소인 건은 입금을 바꿀 수 없습니다"' : "") + ">" +
+        (paidCancelled ? "취소" : (t.paid ? "완료" : "미입금")) + "</button></div>" +
       '<div class="c"><button type="button" class="badge act b-st-' + st + '" data-act="status">' +
         STATUS_LBL[st] + "</button></div>" +
       '<div class="c c-staff">' + esc(t.instructor || "—") + "</div>" +
@@ -1645,7 +1741,8 @@
     form.reset();
     IN.kind.value = "personal";
     IN.date.value = todayISO();
-    IN.time.value = "10:00";
+    setTimeValue(DEFAULT_TIME);
+    pruneTempTimeOptions(DEFAULT_TIME);
     saveBtn.textContent = "저장";
     syncKindUI();
   }
@@ -1656,7 +1753,9 @@
     IN.instructor.value = t.instructor || "";
     IN.manager.value = t.manager || "";
     IN.date.value = t.date || "";
-    IN.time.value = t.time || "";
+    // 30분 단위가 아닌 예전 시간도 임시 항목으로 살려 선택한다.
+    setTimeValue(t.time || DEFAULT_TIME);
+    pruneTempTimeOptions(IN.time.value);
     IN.name.value = t.name || "";
     IN.phone.value = formatPhone(t.phone);
     IN.memo.value = t.memo || "";
@@ -1718,6 +1817,11 @@
   async function toggleField(id, field) {
     const trial = state.all.find((t) => t.id === id);
     if (!trial) return;
+    if (field === "paid" && effectiveStatus(trial) === "cancelled") {
+      // 취소한 건은 입금 칸이 `취소`로 보인다 — 등록여부를 먼저 바꿔야 한다.
+      showToast("등록여부가 취소인 건은 입금을 바꿀 수 없습니다");
+      return;
+    }
     if (bridge()) {
       const out = await call("trials_toggle", {id: id, field: field});
       if (!out || !out.ok) {
@@ -1730,10 +1834,7 @@
       const index = items.findIndex((t) => t.id === id);
       if (index < 0) return;
       if (field === "paid") items[index].paid = !items[index].paid;
-      else {
-        const at = STATUS_CYCLE.indexOf(items[index].status);
-        items[index].status = STATUS_CYCLE[(at + 1) % STATUS_CYCLE.length];
-      }
+      else items[index].status = nextStatus(items[index]);
       items[index].updated_at = nowStamp();
       writeLocal(items);
       state.all = items;
@@ -1781,17 +1882,20 @@
     render();
   });
 
-  IN.time.addEventListener("input", () => {
-    const d = digits(IN.time.value).slice(0, 4);
-    if (d.length <= 2) IN.time.value = d;
-    else if (d.length === 3) IN.time.value = d.slice(0, 1) + ":" + d.slice(1);
-    else IN.time.value = d.slice(0, 2) + ":" + d.slice(2);
+  IN.time.addEventListener("change", () => {
+    // 목록에서 고른 값은 그대로 저장한다(직접 타이핑·정규화 없음).
+    if (!IN.time.value) setTimeValue(DEFAULT_TIME);
   });
 
-  IN.time.addEventListener("blur", () => {
-    try {
-      if (IN.time.value.trim()) IN.time.value = normalizeTime(IN.time.value);
-    } catch (e) { /* 저장할 때 알려 준다 */ }
+  // 한글 입력칸에 포커스가 들어오면 윈도우 IME 를 한글 모드로 맞춘다.
+  // (WebView2 는 CSS ime-mode 를 무시한다. 브라우저 미리보기에서는 조용히 no-op)
+  KOREAN_FIELDS.forEach((key) => {
+    const el = IN[key];
+    if (!el) return;
+    el.addEventListener("focus", () => {
+      if (!bridge()) return;
+      void call("set_korean_ime");
+    });
   });
 
   IN.phone.addEventListener("input", () => {
@@ -1905,6 +2009,7 @@
 
   async function boot() {
     // pywebview 는 api 객체를 늦게 채운다 → 잠깐 기다렸다가 목록을 미리 읽어 둔다.
+    buildTimeOptions();
     const httpPreview = window.location.protocol.indexOf("http") === 0;
     const tries = httpPreview ? 2 : 30;
     for (let i = 0; i < tries && !bridge(); i += 1) await sleep(50);
@@ -1917,7 +2022,10 @@
   else boot();
 
   // 테스트에서 상태를 들여다볼 수 있게 (읽기 전용)
-  window.__trials = {state: state, refresh: render};
+  window.__trials = {
+    state: state, refresh: render, effectiveStatus: effectiveStatus, nextStatus: nextStatus,
+    isPast: isPast, timeValues: timeValues, fillForm: fillForm, resetForm: resetForm,
+  };
 })();
 </script>
 </body>

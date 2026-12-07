@@ -13,7 +13,7 @@ import json
 import os
 import re
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time as clock_time
 
 # ---------------------------------------------------------------------------
 # 기준 값
@@ -28,14 +28,18 @@ STATUS_PRE = "pre"
 STATUS_REGISTERED = "registered"
 STATUS_THINKING = "thinking"
 STATUS_NONE = "none"
+STATUS_CANCELLED = "cancelled"
 # 등록 뱃지를 한 번 누를 때마다 이 순서로 넘어간다.
-STATUS_CYCLE = (STATUS_PRE, STATUS_REGISTERED, STATUS_THINKING, STATUS_NONE)
+STATUS_CYCLE = (STATUS_PRE, STATUS_REGISTERED, STATUS_THINKING, STATUS_NONE, STATUS_CANCELLED)
+# 이미 지난 체험은 다시 `체험전`으로 돌아가지 않고 이 순서로만 넘어간다.
+STATUS_PAST_CYCLE = (STATUS_REGISTERED, STATUS_THINKING, STATUS_NONE, STATUS_CANCELLED)
 STATUSES = STATUS_CYCLE
 STATUS_LABEL = {
     STATUS_PRE: "체험전",
     STATUS_REGISTERED: "등록완료",
     STATUS_THINKING: "고민중",
     STATUS_NONE: "미등록",
+    STATUS_CANCELLED: "취소",
 }
 
 FILTER_ALL = "all"
@@ -146,6 +150,72 @@ def normalize_time(text) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
+def _coerce_now(now=None) -> datetime:
+    """`now` 를 datetime 으로 맞춘다. 문자열(ISO)·date·None 을 모두 받는다."""
+    if now is None:
+        return datetime.now()
+    if isinstance(now, datetime):
+        return now
+    if isinstance(now, date):
+        return datetime.combine(now, clock_time.min)
+    text = str(now).strip()
+    if not text:
+        return datetime.now()
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        pass
+    try:
+        return datetime.combine(normalize_date(text), clock_time.min)
+    except TrialError:
+        return datetime.now()
+
+
+def trial_datetime(trial: dict):
+    """체험일시(date + time)를 datetime 으로. 날짜가 없거나 깨졌으면 None."""
+    if not isinstance(trial, dict):
+        return None
+    raw_day = str(trial.get("date") or "").strip()
+    if not raw_day:
+        return None
+    try:
+        day = date.fromisoformat(raw_day)
+    except ValueError:
+        try:
+            day = date.fromisoformat(normalize_date(raw_day))
+        except TrialError:
+            return None
+    raw_at = str(trial.get("time") or "").strip() or "00:00"
+    try:
+        at = clock_time.fromisoformat(raw_at)
+    except ValueError:
+        at = clock_time.min
+    return datetime.combine(day, at)
+
+
+def is_past(trial: dict, now=None) -> bool:
+    """체험일시가 지금보다 앞섰는지. 날짜를 읽을 수 없으면 False(지난 것으로 보지 않는다)."""
+    when = trial_datetime(trial)
+    if when is None:
+        return False
+    return when < _coerce_now(now)
+
+
+def effective_status(trial: dict, now=None) -> str:
+    """화면에 보여 줄 상태.
+
+    저장된 상태가 `체험전` 인데 체험일시가 이미 지났으면 `미등록` 으로 본다(그 날이 지나도
+    등록하지 않은 건이므로). 사용자가 직접 고른 등록완료·고민중·미등록·취소는 그대로 둔다.
+    저장 파일의 status 는 건드리지 않는다 — 날짜를 다시 미래로 고치면 `체험전` 으로 돌아온다.
+    """
+    status = str((trial or {}).get("status") or "")
+    if status not in STATUSES:
+        status = STATUS_PRE
+    if status == STATUS_PRE and is_past(trial, now):
+        return STATUS_NONE
+    return status
+
+
 def today_iso(today=None) -> str:
     if today is None:
         return date.today().isoformat()
@@ -247,6 +317,7 @@ def filter_trials(
     status: str = FILTER_ALL,
     query: str = "",
     today=None,
+    now=None,
 ) -> list:
     """구분(개인·그룹) · 상태 · 검색어를 함께 적용한 목록. 정렬은 하지 않는다."""
     day = today_iso(today)
@@ -261,9 +332,12 @@ def filter_trials(
             continue
         if status == FILTER_TODAY and trial.get("date") != day:
             continue
-        if status == FILTER_UNPAID and bool(trial.get("paid")):
+        # 취소한 건은 입금 여부와 상관없이 미입금 목록에서 뺀다(실제로 받을 돈만 본다).
+        if status == FILTER_UNPAID and (
+            bool(trial.get("paid")) or effective_status(trial, now) == STATUS_CANCELLED
+        ):
             continue
-        if status == FILTER_UNREGISTERED and trial.get("status") != STATUS_NONE:
+        if status == FILTER_UNREGISTERED and effective_status(trial, now) != STATUS_NONE:
             continue
         out.append(trial)
     return out
@@ -285,13 +359,18 @@ def today_count(items, kinds=None, query: str = "", today=None) -> int:
     return count
 
 
-def next_status(current: str) -> str:
-    """등록 뱃지 순환: 체험전 → 등록완료 → 고민중 → 미등록 → 체험전."""
+def next_status(current: str, past: bool = False) -> str:
+    """등록 뱃지 순환.
+
+    미래: 체험전 → 등록완료 → 고민중 → 미등록 → 취소 → 체험전
+    지난 체험(past=True): 등록완료 → 고민중 → 미등록 → 취소 → 등록완료 (체험전은 건너뛴다)
+    """
+    cycle = STATUS_PAST_CYCLE if past else STATUS_CYCLE
     try:
-        index = STATUS_CYCLE.index(current)
+        index = cycle.index(current)
     except ValueError:
-        return STATUS_CYCLE[0]
-    return STATUS_CYCLE[(index + 1) % len(STATUS_CYCLE)]
+        return cycle[0]
+    return cycle[(index + 1) % len(cycle)]
 
 
 # ---------------------------------------------------------------------------
@@ -413,19 +492,28 @@ class TrialStore:
         self.save(remain)
         return True
 
-    def toggle(self, trial_id: str, field: str) -> dict:
-        """입금(미입금↔완료) · 등록(체험전→등록완료→고민중→미등록) 뱃지 원클릭 변경."""
+    def toggle(self, trial_id: str, field: str, now=None) -> dict:
+        """입금(미입금↔완료) · 등록 뱃지 원클릭 변경.
+
+        지난 체험은 `체험전`을 건너뛰고 순환하며, 취소한 건은 입금을 바꾸지 않는다
+        (입금 칸도 `취소`로 보이므로 실수로 완료·미입금이 되지 않게 막는다).
+        """
         if field not in ("paid", "status"):
             raise TrialError("바꿀 수 없는 항목입니다.")
         items = self.load()
+        now = _coerce_now(now)
         for index, trial in enumerate(items):
             if trial.get("id") != trial_id:
                 continue
             if field == "paid":
+                if effective_status(trial, now) == STATUS_CANCELLED:
+                    raise TrialError("등록여부가 취소인 건은 입금을 바꿀 수 없습니다.")
                 trial["paid"] = not bool(trial.get("paid"))
             else:
-                trial["status"] = next_status(trial.get("status"))
-            trial["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                trial["status"] = next_status(
+                    effective_status(trial, now), past=is_past(trial, now)
+                )
+            trial["updated_at"] = now.isoformat(timespec="seconds")
             items[index] = trial
             self.save(items)
             return trial
@@ -437,26 +525,37 @@ class TrialStore:
 # ---------------------------------------------------------------------------
 
 
-def view(trial: dict) -> dict:
-    """화면이 그대로 쓸 수 있게 전화번호 표시 형식까지 붙여 돌려준다."""
+def view(trial: dict, now=None) -> dict:
+    """화면이 그대로 쓸 수 있게 전화번호 표시 형식까지 붙여 돌려준다.
+
+    `status` 는 저장된 값 그대로 두고(수정 화면이 그 값을 다시 저장한다),
+    번지는 `effective_status`(지난 체험전 → 미등록)를 쓴다.
+    """
     out = dict(trial)
+    status = effective_status(trial, now)
     out["phone_text"] = format_phone(trial.get("phone"))
     out["kind_label"] = KIND_LABEL.get(trial.get("kind"), "")
-    out["status_label"] = STATUS_LABEL.get(trial.get("status"), "")
+    out["effective_status"] = status
+    out["status_label"] = STATUS_LABEL.get(status, "")
     return out
 
 
-def view_list(items) -> list:
-    return [view(t) for t in sort_trials(items)]
+def view_list(items, now=None) -> list:
+    return [view(t, now) for t in sort_trials(items)]
 
 
-def summarize(items, today=None) -> dict:
-    """`오늘예정 {N}` 등 화면 카운터."""
+def summarize(items, today=None, now=None) -> dict:
+    """`오늘예정 {N}` 등 화면 카운터. 입금·미등록은 화면에 보이는 상태 기준이다."""
     day = today_iso(today)
     items = [t for t in items or [] if isinstance(t, dict)]
     return {
         "total": len(items),
         "today": sum(1 for t in items if t.get("date") == day),
-        "unpaid": sum(1 for t in items if not t.get("paid")),
-        "unregistered": sum(1 for t in items if t.get("status") == STATUS_NONE),
+        "unpaid": sum(
+            1
+            for t in items
+            if not t.get("paid") and effective_status(t, now) != STATUS_CANCELLED
+        ),
+        "unregistered": sum(1 for t in items if effective_status(t, now) == STATUS_NONE),
+        "cancelled": sum(1 for t in items if effective_status(t, now) == STATUS_CANCELLED),
     }

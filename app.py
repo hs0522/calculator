@@ -587,6 +587,161 @@ def set_clipboard(text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# 한글 입력(IME) 기본값
+# ---------------------------------------------------------------------------
+
+# WebView2(Chromium)는 CSS `ime-mode: active` 를 무시하므로, 한글 칸에 포커스가
+# 들어올 때 윈도우 IME API 로 직접 한글 모드로 맞춘다.
+IME_CMODE_NATIVE = 0x0001  # 한글 모드
+IME_CMODE_LANGUAGE = 0x0003  # 한글·가나 모드 비트 묶음
+WM_IME_CONTROL = 0x0283
+IMC_GETCONVERSIONMODE = 0x0001
+IMC_SETCONVERSIONMODE = 0x0002
+IMC_SETOPENSTATUS = 0x0006
+SMTO_BLOCK = 0x0001
+SMTO_ABORTIFHUNG = 0x0002
+SENDMSG_TIMEOUT_MS = 300
+
+
+def _korean_mode(conversion: int) -> int:
+    """현재 변환 모드에서 다른 설정은 그대로 두고 한글 모드만 켠다."""
+    return (int(conversion) & ~IME_CMODE_LANGUAGE) | IME_CMODE_NATIVE
+
+
+def _korean_ime_via_context() -> bool:
+    """지금 포커스가 잡힌 창의 IME 문맥으로 한글 모드를 켠다(UI 스레드에서 부를 때)."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    imm32 = ctypes.WinDLL("imm32", use_last_error=True)
+
+    class GUITHREADINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("hwndActive", wintypes.HWND),
+            ("hwndFocus", wintypes.HWND),
+            ("hwndCapture", wintypes.HWND),
+            ("hwndMenuOwner", wintypes.HWND),
+            ("hwndMoveSize", wintypes.HWND),
+            ("hwndCaret", wintypes.HWND),
+            ("rcCaret", wintypes.RECT),
+        ]
+
+    # 핸들은 64비트에서 잘리지 않도록 서명을 모두 지정한다.
+    user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+    user32.GetGUIThreadInfo.restype = wintypes.BOOL
+    imm32.ImmGetContext.argtypes = [wintypes.HWND]
+    imm32.ImmGetContext.restype = wintypes.HANDLE
+    imm32.ImmReleaseContext.argtypes = [wintypes.HWND, wintypes.HANDLE]
+    imm32.ImmReleaseContext.restype = wintypes.BOOL
+    imm32.ImmGetConversionStatus.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    imm32.ImmGetConversionStatus.restype = wintypes.BOOL
+    imm32.ImmSetConversionStatus.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+    imm32.ImmSetConversionStatus.restype = wintypes.BOOL
+    imm32.ImmSetOpenStatus.argtypes = [wintypes.HANDLE, wintypes.BOOL]
+    imm32.ImmSetOpenStatus.restype = wintypes.BOOL
+
+    info = GUITHREADINFO()
+    info.cbSize = ctypes.sizeof(GUITHREADINFO)
+    thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
+    if not user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)):
+        return False
+    target = info.hwndFocus or info.hwndActive
+    if not target:
+        return False
+    himc = imm32.ImmGetContext(target)
+    if not himc:
+        return False
+    try:
+        conversion = wintypes.DWORD(0)
+        sentence = wintypes.DWORD(0)
+        if not imm32.ImmGetConversionStatus(himc, ctypes.byref(conversion), ctypes.byref(sentence)):
+            return False
+        imm32.ImmSetOpenStatus(himc, True)
+        wanted = _korean_mode(conversion.value)
+        if wanted == conversion.value:
+            return True
+        return bool(imm32.ImmSetConversionStatus(himc, wanted, sentence.value))
+    finally:
+        imm32.ImmReleaseContext(target, himc)
+
+
+def _korean_ime_via_default_window() -> bool:
+    """포커스 창의 기본 IME 창에 WM_IME_CONTROL 을 보내 한글 모드를 켠다.
+
+    다른 스레드가 만든 창에도 안전하고, 응답이 없으면 300ms 뒤 포기한다.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    imm32 = ctypes.WinDLL("imm32", use_last_error=True)
+
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    user32.SendMessageTimeoutW.restype = wintypes.LPARAM
+    imm32.ImmGetDefaultIMEWnd.argtypes = [wintypes.HWND]
+    imm32.ImmGetDefaultIMEWnd.restype = wintypes.HWND
+
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return False
+    ime_wnd = imm32.ImmGetDefaultIMEWnd(hwnd)
+    if not ime_wnd:
+        return False
+
+    flags = SMTO_BLOCK | SMTO_ABORTIFHUNG
+    result = ctypes.c_size_t(0)
+
+    def send(command: int, value: int) -> bool:
+        return bool(
+            user32.SendMessageTimeoutW(
+                ime_wnd, WM_IME_CONTROL, command, value, flags, SENDMSG_TIMEOUT_MS,
+                ctypes.byref(result),
+            )
+        )
+
+    if not send(IMC_GETCONVERSIONMODE, 0):
+        return False
+    opened = send(IMC_SETOPENSTATUS, 1)
+    converted = send(IMC_SETCONVERSIONMODE, _korean_mode(result.value))
+    return bool(opened or converted)
+
+
+def set_korean_ime() -> bool:
+    """입력 포커스가 있는 칸을 한글 IME 모드로 맞춘다.
+
+    이미 한글 모드면 그대로 두고(토글하지 않는다), 윈도우가 아니거나 실패하면
+    예외 없이 False 만 돌려준다 — 입력 자체는 언제나 그대로 된다.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        if _korean_ime_via_context():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return _korean_ime_via_default_window()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# ---------------------------------------------------------------------------
 # 업데이트 확인
 # ---------------------------------------------------------------------------
 
@@ -1067,6 +1222,13 @@ class Api:
         """사이드바 펼치기/접기. 인자를 주지 않으면 지금 상태의 반대로 토글한다."""
         return self._widget.set_trials_panel(open_panel)
 
+    def set_korean_ime(self):
+        """한글 입력칸(이름·강사명·담당자·비고)에 포커스가 들어올 때 JS 가 부른다.
+
+        비윈도우·실패 시에도 예외 없이 False 를 돌려준다(입력은 그대로 된다).
+        """
+        return set_korean_ime()
+
     def trials_list(self):
         store = trials.TrialStore()
         try:
@@ -1226,11 +1388,13 @@ def trials_check() -> bool:
     try:
         with tempfile.TemporaryDirectory() as tmp:
             store = trials.TrialStore(os.path.join(tmp, "trials.json"))
+            # 오늘 날짜에 기대지 않도록 먼 미래 날짜로 검사한다(체험전이 지나 미등록으로
+            # 보이는 규칙이 켜져 있어도 같은 결과가 나와야 한다).
             old = store.upsert(
-                {"kind": "personal", "name": "정하은", "date": "2026-12-07", "time": "11:00", "phone": "010-7740-1290"}
+                {"kind": "personal", "name": "정하은", "date": "2099-12-07", "time": "11:00", "phone": "010-7740-1290"}
             )
             new = store.upsert(
-                {"kind": "group", "name": "박민서", "date": "2026-12-09", "time": "19:00"}
+                {"kind": "group", "name": "박민서", "date": "2099-12-09", "time": "19:00"}
             )
             if [t["name"] for t in store.load()] != ["박민서", "정하은"]:
                 return False
@@ -1239,11 +1403,21 @@ def trials_check() -> bool:
             saved = store.get(old["id"])
             if not saved or not saved["paid"] or saved["status"] != trials.STATUS_REGISTERED:
                 return False
-            if trials.today_count(store.load(), today="2026-12-07") != 1:
+            if trials.today_count(store.load(), today="2099-12-07") != 1:
                 return False
-            unpaid = trials.filter_trials(store.load(), status=trials.FILTER_UNPAID, today="2026-12-07")
+            unpaid = trials.filter_trials(store.load(), status=trials.FILTER_UNPAID, today="2099-12-07")
             if [t["name"] for t in unpaid] != ["박민서"]:
                 return False
+            # 취소한 건은 저장·조회되고 미입금 목록에서 빠진다.
+            cancelled = store.upsert(
+                {"kind": "personal", "name": "한지민", "date": "2099-12-10", "time": "10:00", "status": "cancelled"}
+            )
+            if store.get(cancelled["id"])["status"] != trials.STATUS_CANCELLED:
+                return False
+            unpaid = trials.filter_trials(store.load(), status=trials.FILTER_UNPAID, today="2099-12-07")
+            if any(t["name"] == "한지민" for t in unpaid):
+                return False
+            store.remove(cancelled["id"])
             store.remove(new["id"])
             return len(store.load()) == 1
     except Exception:
@@ -1290,6 +1464,7 @@ def selftest(strict: bool = False) -> int:
                 "presets", "date_calc", "refund_calc", "copy", "get_window_state",
                 "set_on_top", "minimize", "close", "check_update", "open_release", "version",
                 "set_trials_panel", "trials_list", "trials_save", "trials_delete", "trials_toggle",
+                "set_korean_ime",
             )
         ),
         # 1회 체험 관리 사이드바: 오른쪽 끝을 고정한 펼침·접힘과 화면 안 클램프.
@@ -1300,6 +1475,21 @@ def selftest(strict: bool = False) -> int:
             and panel_geometry(1900, 300, COLLAPSED_W, COLLAPSED_H, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (940, 300, 980, 478)
         ),
         "체험 관리 저장": trials_check(),
+        # 취소 상태와 지난 체험 자동 미등록 판정, 비윈도우 한글 IME 안전성
+        "체험 상태·한글 입력": (
+            trials.STATUS_LABEL.get(trials.STATUS_CANCELLED) == "취소"
+            and trials.next_status("none", past=True) == trials.STATUS_CANCELLED
+            and trials.next_status("cancelled", past=True) == trials.STATUS_REGISTERED
+            and trials.effective_status(
+                {"date": "2026-12-01", "time": "10:00", "status": "pre"}, now="2026-12-07T10:00:00"
+            )
+            == trials.STATUS_NONE
+            and trials.effective_status(
+                {"date": "2026-12-01", "time": "10:00", "status": "cancelled"}, now="2026-12-07T10:00:00"
+            )
+            == trials.STATUS_CANCELLED
+            and isinstance(set_korean_ime(), bool)
+        ),
         "Api public 속성 없음": api_has_no_public_attributes(),
         # 윈도우에서는 실제 모니터 작업 영역을 읽어야 한다(다른 OS 는 None 이 정상).
         "작업 영역 조회": work_area_check(),

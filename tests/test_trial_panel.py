@@ -147,12 +147,28 @@ class TestTrialApi(unittest.TestCase):
         self.assertFalse(out["ok"])
 
     def test_toggle(self):
-        item = self.save()["trials"][0]
+        item = self.save(date="2027-01-05")["trials"][0]
         out = self.api.trials_toggle({"id": item["id"], "field": "paid"})
         self.assertTrue(out["ok"])
         self.assertTrue(out["trials"][0]["paid"])
         out = self.api.trials_toggle({"id": item["id"], "field": "status"})
         self.assertEqual(out["trials"][0]["status"], "registered")
+
+    def test_cancelled_is_rejected_for_paid_toggle(self):
+        item = self.save(status="cancelled", date="2027-01-05")["trials"][0]
+        out = self.api.trials_toggle({"id": item["id"], "field": "paid"})
+        self.assertFalse(out["ok"])
+        self.assertIn("취소", out["error"])
+        self.assertFalse(self.api.trials_list()["trials"][0]["paid"])
+        # 등록여부는 취소에서 다음 칸으로 넘어간다.
+        moved = self.api.trials_toggle({"id": item["id"], "field": "status"})
+        self.assertEqual(moved["trials"][0]["status"], "pre")
+
+    def test_set_korean_ime_is_safe_off_windows(self):
+        out = self.api.set_korean_ime()
+        self.assertIsInstance(out, bool)
+        if sys.platform != "win32":
+            self.assertFalse(out)
 
     def test_toggle_unknown_field(self):
         item = self.save()["trials"][0]
@@ -252,6 +268,100 @@ class TestWebStructure(unittest.TestCase):
         self.assertIn("pilates.trials.v1", self.html)
         self.assertIn("function localUpsert", self.html)
         self.assertIn("function readLocal", self.html)
+
+
+class TestTimeSelect(unittest.TestCase):
+    """v1.1.5: 시간은 직접 타이핑하지 않고 07:00~22:00 30분 단위 목록에서 고른다."""
+
+    def setUp(self):
+        self.html = read_web()
+
+    def test_time_field_is_a_select(self):
+        form = TestWebStructure.section(self.html, '<form class="tform"', "</form>")
+        self.assertRegex(form, r'<select class="fld tm" id="t-time"[^>]*>')
+        self.assertNotIn('id="t-time" inputmode="numeric"', self.html)
+        self.assertIn('<option value="10:00" selected>10:00</option>', form)
+
+    def test_options_cover_0700_to_2200_every_30_minutes(self):
+        self.assertIn("const TIME_START = 7 * 60, TIME_END = 22 * 60, TIME_STEP = 30, DEFAULT_TIME = \"10:00\"", self.html)
+        self.assertIn("buildTimeOptions()", self.html)
+        self.assertIn("setTimeValue(DEFAULT_TIME)", self.html)
+        self.assertIn("function ensureTimeOption", self.html)  # 14:20 같은 예전 값 보존
+        self.assertIn('opt.dataset.temp = "1"', self.html)
+        # 직접 타이핑하게 만들던 예전 input/blur 정규화는 없어졌다.
+        self.assertNotIn('IN.time.addEventListener("input"', self.html)
+        self.assertNotIn('IN.time.addEventListener("blur"', self.html)
+
+    def test_select_tm_uses_chevron_not_clock(self):
+        self.assertIn("select.fld.tm{", self.html)
+        self.assertNotRegex(self.html, r"\.fld\.tm\{[^}]*circle cx='8'")
+
+
+class TestKoreanIme(unittest.TestCase):
+    """v1.1.5: 한글 칸에 포커스가 들어오면 윈도우 IME 를 한글 모드로 맞춘다."""
+
+    def setUp(self):
+        self.html = read_web()
+
+    def test_only_korean_fields_trigger_ime(self):
+        self.assertIn('const KOREAN_FIELDS = ["name", "instructor", "manager", "memo"];', self.html)
+        self.assertIn('call("set_korean_ime")', self.html)
+        self.assertNotIn('call("set_korean_ime", ', self.html)
+        # 숫자·날짜·시간 칸에는 걸지 않는다.
+        for skip in ('IN.phone.addEventListener("focus"', 'IN.date.addEventListener("focus"',
+                     'IN.time.addEventListener("focus"'):
+            self.assertNotIn(skip, self.html)
+
+    def test_bridge_exposes_ime_method(self):
+        self.assertTrue(callable(getattr(app.Api, "set_korean_ime", None)))
+        self.assertIsInstance(app.Api(_StandIn()).set_korean_ime(), bool)
+
+    def test_ime_windows_path_is_guarded(self):
+        # 윈도우 경로가 터져도 JS 응답은 끊기지 않고 False 만 돌아온다.
+        with mock.patch.object(app.sys, "platform", "win32"), mock.patch.object(
+            app, "_korean_ime_via_context", side_effect=RuntimeError("no imm32")
+        ), mock.patch.object(app, "_korean_ime_via_default_window", side_effect=RuntimeError("no imm32")):
+            self.assertFalse(app.set_korean_ime())
+        # 두 번째 방법(기본 IME 창)으로 성공하면 True.
+        with mock.patch.object(app.sys, "platform", "win32"), mock.patch.object(
+            app, "_korean_ime_via_context", return_value=False
+        ), mock.patch.object(app, "_korean_ime_via_default_window", return_value=True):
+            self.assertTrue(app.set_korean_ime())
+
+    def test_korean_mode_keeps_other_bits(self):
+        # 이미 한글 모드면 그대로, 영문이나 다른 설정이 섞여 있으면 한글 비트만 켠다.
+        self.assertEqual(app._korean_mode(0x0001), 0x0001)
+        self.assertEqual(app._korean_mode(0x0000), 0x0001)
+        self.assertEqual(app._korean_mode(0x0210), 0x0211)
+        self.assertEqual(app._korean_mode(0x0003), 0x0001)
+
+
+class TestCancelledState(unittest.TestCase):
+    """v1.1.5: 등록여부 `취소` — 입금 칸도 취소로 보이고 미입금 목록에서 빠진다."""
+
+    def setUp(self):
+        self.html = read_web()
+
+    def test_status_cycle_includes_cancelled(self):
+        self.assertIn('const STATUS_CYCLE = ["pre", "registered", "thinking", "none", "cancelled"];', self.html)
+        self.assertIn('const STATUS_PAST_CYCLE = ["registered", "thinking", "none", "cancelled"];', self.html)
+        self.assertIn('cancelled: "취소"', self.html)
+        self.assertIn(".b-st-cancelled{background:#F1F2F6; color:#8A91A2;}", self.html)
+        self.assertIn(".b-paid-cancelled{background:#F1F2F6; color:#8A91A2;}", self.html)
+
+    def test_paid_badge_shows_cancelled(self):
+        row = TestWebStructure.section(self.html, "function rowHtml", "\n  function render")
+        self.assertIn("b-paid-cancelled", row)
+        self.assertIn('paidCancelled ? "취소"', row)
+        self.assertIn("effectiveStatus(t)", row)
+
+    def test_unpaid_filter_and_toggle_skip_cancelled(self):
+        self.assertIn('effectiveStatus(t) !== "cancelled"', self.html)
+        self.assertIn("등록여부가 취소인 건은 입금을 바꿀 수 없습니다", self.html)
+
+    def test_past_trial_uses_effective_status(self):
+        self.assertIn("function effectiveStatus", self.html)
+        self.assertIn("function isPast", self.html)
 
 
 if __name__ == "__main__":

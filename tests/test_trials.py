@@ -85,11 +85,21 @@ class TestValues(unittest.TestCase):
         self.assertEqual(trials.next_status("pre"), "registered")
         self.assertEqual(trials.next_status("registered"), "thinking")
         self.assertEqual(trials.next_status("thinking"), "none")
-        self.assertEqual(trials.next_status("none"), "pre")
+        self.assertEqual(trials.next_status("none"), "cancelled")
+        self.assertEqual(trials.next_status("cancelled"), "pre")
         self.assertEqual(trials.next_status("???"), "pre")
+        # 지난 체험은 `체험전`을 건너뛴다(등록완료 → 고민중 → 미등록 → 취소 → 등록완료).
+        self.assertEqual(trials.next_status("none", past=True), "cancelled")
+        self.assertEqual(trials.next_status("cancelled", past=True), "registered")
+        self.assertEqual(trials.next_status("pre", past=True), "registered")
+        self.assertEqual(trials.next_status("???", past=True), "registered")
 
 
 class TestCleanTrial(unittest.TestCase):
+    def test_cancelled_status_is_allowed(self):
+        self.assertEqual(trials.clean_trial(sample(status="cancelled"))["status"], "cancelled")
+        self.assertEqual(trials.STATUS_LABEL[trials.clean_trial(sample(status="cancelled"))["status"]], "취소")
+
     def test_name_required(self):
         with self.assertRaises(trials.TrialError) as ctx:
             trials.clean_trial(sample(name="   "))
@@ -150,7 +160,7 @@ class TestStore(TrialStoreCase):
         self.assertFalse(self.store.remove("없는ID"))
 
     def test_toggle_paid_and_status(self):
-        item = self.add()
+        item = self.add(date="2099-12-07")
         self.assertTrue(self.store.toggle(item["id"], "paid")["paid"])
         self.assertFalse(self.store.toggle(item["id"], "paid")["paid"])
         self.assertEqual(self.store.toggle(item["id"], "status")["status"], "registered")
@@ -212,18 +222,55 @@ class TestSortAndFilter(TrialStoreCase):
         self.assertEqual(trials.today_count(items, today="2026-12-07"), 2)
 
     def test_filter_unpaid_and_unregistered(self):
+        # 체험일시가 지나지 않은 시점을 기준으로 본다.
+        before = "2026-12-01T09:00:00"
         self.seed()
         first = self.store.load()[0]
         self.store.toggle(first["id"], "paid")
         third = [t for t in self.store.load() if t["name"] == "김지영"][0]
-        self.store.toggle(third["id"], "status")  # 등록완료
-        self.store.toggle(third["id"], "status")  # 고민중
-        self.store.toggle(third["id"], "status")  # 미등록
+        self.store.toggle(third["id"], "status", now=before)  # 등록완료
+        self.store.toggle(third["id"], "status", now=before)  # 고민중
+        self.store.toggle(third["id"], "status", now=before)  # 미등록
         items = self.store.load()
-        unpaid = trials.filter_trials(items, status=trials.FILTER_UNPAID, today="2026-12-07")
+        unpaid = trials.filter_trials(items, status=trials.FILTER_UNPAID, today="2026-12-07", now=before)
         self.assertEqual([t["name"] for t in unpaid], ["박민서", "김지영", "오지훈"])
-        unregistered = trials.filter_trials(items, status=trials.FILTER_UNREGISTERED)
+        unregistered = trials.filter_trials(items, status=trials.FILTER_UNREGISTERED, now=before)
         self.assertEqual([t["name"] for t in unregistered], ["김지영"])
+
+    def test_past_pre_becomes_unregistered(self):
+        # 체험일시가 지났는데 아직 `체험전`이면 `미등록`으로 보이고 그 필터에 들어간다.
+        self.seed()
+        after = "2026-12-07T23:00:00"
+        items = self.store.load()
+        names = [t["name"] for t in trials.filter_trials(items, status=trials.FILTER_UNREGISTERED, now=after)]
+        self.assertEqual(names, ["박민서", "김지영", "오지훈"])  # 12-07 19:00·14:00·12-04 20:00 은 지났다
+        self.assertEqual(trials.effective_status(items[0], after), "pre")  # 12-08 11:00 은 아직
+        saved = [t for t in items if t["name"] == "오지훈"][0]
+        # 저장된 값은 그대로다 — 날짜를 미래로 고치면 다시 `체험전` 이 된다.
+        self.assertEqual(self.store.get(saved["id"])["status"], "pre")
+        self.assertEqual(trials.effective_status(dict(saved, date="2027-01-04"), after), "pre")
+
+    def test_explicit_statuses_survive_past_dates(self):
+        after = "2026-12-07T23:00:00"
+        for status in ("registered", "thinking", "none", "cancelled"):
+            item = {"date": "2026-12-04", "time": "20:00", "status": status}
+            self.assertEqual(trials.effective_status(item, after), status)
+
+    def test_cancelled_is_saved_and_left_out_of_unpaid(self):
+        after = "2026-12-01T09:00:00"
+        item = self.add(status="cancelled", paid=False)
+        self.assertEqual(self.store.get(item["id"])["status"], "cancelled")
+        self.assertEqual(trials.view(item)["status_label"], "취소")
+        self.assertEqual(trials.filter_trials(self.store.load(), status=trials.FILTER_UNPAID, now=after), [])
+        self.assertEqual(trials.summarize(self.store.load(), now=after)["cancelled"], 1)
+
+    def test_switch_away_from_cancelled_keeps_paid_value(self):
+        item = self.add(status="cancelled", paid=True, date="2099-12-07")
+        with self.assertRaises(trials.TrialError):
+            self.store.toggle(item["id"], "paid")
+        changed = self.store.toggle(item["id"], "status")  # 취소 → 체험전(미래)
+        self.assertTrue(changed["paid"])
+        self.assertEqual(changed["status"], "pre")
 
     def test_search_by_name_and_phone(self):
         items = self.seed()
@@ -241,16 +288,18 @@ class TestSortAndFilter(TrialStoreCase):
         self.assertEqual(trials.today_count(items, kinds=["personal"], today="2026-12-07"), 1)
 
     def test_summarize_and_view(self):
+        before = "2026-12-01T09:00:00"
         items = self.seed()
-        counts = trials.summarize(items, today="2026-12-07")
+        counts = trials.summarize(items, today="2026-12-07", now=before)
         self.assertEqual(counts["total"], 4)
         self.assertEqual(counts["today"], 2)
         self.assertEqual(counts["unpaid"], 4)
         self.assertEqual(counts["unregistered"], 0)
-        view = trials.view(items[1])
+        view = trials.view(items[1], before)
         self.assertEqual(view["phone_text"], "010-9182-4401")
         self.assertEqual(view["kind_label"], "그룹")
         self.assertEqual(view["status_label"], "체험전")
+        self.assertEqual(view["effective_status"], "pre")
 
 
 if __name__ == "__main__":

@@ -26,6 +26,8 @@ EXPECTED_FUNCS = {
     "check_update", "open_release", "presets", "date_calc", "refund_calc", "copy",
     # 1회 체험 관리 사이드바 (v1.1.0)
     "set_trials_panel", "trials_list", "trials_save", "trials_delete", "trials_toggle",
+    # 한글 IME (v1.1.5)
+    "set_korean_ime",
 }
 
 try:  # 윈도우 CI(requirements.txt)에는 들어 있고, 개발 환경에는 없을 수 있다.
