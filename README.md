@@ -3,7 +3,9 @@
 필라테스 센터 데스크에 띄워 두는 **미니 위젯**(윈도우 데스크톱 앱)입니다. 회원권 **만료일**과 **환불금액**을
 작은 창에서 바로 계산하고, 왼쪽으로 펼치는 **1회 체험 관리** 판에 체험 예약·입금·등록 상태를 적어 둡니다.
 
-![만료일 위젯](docs/preview.png) ![환불 위젯](docs/preview-refund.png)
+![현재시간 탭](docs/preview-clock.png) ![만료일 위젯](docs/preview.png) ![환불 위젯](docs/preview-refund.png)
+
+![1회 체험 관리 사이드바](docs/preview-trial.png)
 
 ## 받는 곳
 
