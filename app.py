@@ -20,6 +20,7 @@ import urllib.request
 import webbrowser
 
 import calculator
+import trials
 from version import APP_VERSION
 
 
@@ -63,6 +64,9 @@ WINDOW_TITLE = "필라테스 계산기"
 # 336×456 에서는 오른쪽 세로 스크롤바가 생겨 342×478 로 여유를 둔다.
 DEFAULT_SIZE = (342, 478)
 MIN_SIZE = (316, 460)
+# 1회 체험 관리 사이드바 폭. 펼치면 이만큼 창이 왼쪽으로 넓어지고,
+# 오른쪽 계산기 끝 좌표는 그대로다(계산기 폭 342 + 사이드바 636 = 978).
+TRIAL_PANEL_WIDTH = 636
 REPO = "hs0522/calculator"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
@@ -340,6 +344,53 @@ def clamp_and_snap_position(x, y, width, height, work_rect, snap_px=SNAP_PX):
     return nx, ny
 
 
+def panel_geometry(
+    x,
+    y,
+    width,
+    height,
+    panel_w: int = TRIAL_PANEL_WIDTH,
+    open_panel: bool = True,
+    work_rect=None,
+    min_width: int = MIN_SIZE[0],
+):
+    """체험 관리 사이드바를 여닫을 때의 창 좌표·크기 (x, y, w, h).
+
+    오른쪽 끝(계산기 오른쪽 가장자리)을 고정한 채 왼쪽으로 넓히고 좁힌다.
+    작업 영역 밖으로 나가면 안쪽으로 밀어 넣는다(모니터 왼쪽 끝을 넘지 않게).
+    """
+    xi, yi = _as_screen_int(x), _as_screen_int(y)
+    if xi is None or yi is None:
+        return None
+    w = max(1, _as_screen_int(width) or 1)
+    h = max(1, _as_screen_int(height) or 1)
+    pw = max(0, _as_screen_int(panel_w) or 0)
+
+    if open_panel:
+        nw = w + pw
+    else:
+        nw = max(int(min_width or 1), w - pw)
+    right = xi + w
+    nx = right - nw
+    ny = yi
+
+    if work_rect is not None:
+        try:
+            left, top, wright, wbottom = (int(v) for v in work_rect)
+        except (TypeError, ValueError):
+            left = top = wright = wbottom = None
+        if left is not None and wright > left and wbottom > top:
+            if nx + nw > wright:
+                nx = wright - nw
+            if nx < left:
+                nx = left
+            if ny + h > wbottom:
+                ny = wbottom - h
+            if ny < top:
+                ny = top
+    return nx, ny, nw, h
+
+
 def pointer_drag_active() -> bool:
     """마우스 왼쪽 버튼이 눌려 있는지(창을 끄는 중인지). 비윈도우면 False.
 
@@ -598,6 +649,8 @@ class Widget:
         self._snap_timer = None
         state = load_state()
         self.always_on_top = bool(state.get("always_on_top", True))
+        # 창은 늘 접힌(계산기만) 상태로 열고, x·y 는 계산기 왼쪽 위 좌표로 기억한다.
+        self.panel_open = False
         self.x, self.y = self._restore_position(state)
 
     @staticmethod
@@ -690,8 +743,7 @@ class Widget:
         if (nx, ny) == (x, y):
             return
         self._move_window(nx, ny)
-        self.x, self.y = nx, ny
-        save_state(x=nx, y=ny)
+        self._remember_position(nx, ny)
 
     def on_moved(self, *args) -> None:
         """창을 옮기면 화면 안으로 고정하고(가장자리 자석) 위치를 저장한다."""
@@ -720,8 +772,7 @@ class Widget:
 
         if (nx, ny) != (x, y):
             self._move_window(nx, ny)
-        self.x, self.y = nx, ny
-        save_state(x=nx, y=ny)
+        self._remember_position(nx, ny)
         if dragging:
             self._schedule_settle_snap()
 
@@ -744,8 +795,87 @@ class Widget:
             x, y = clamp_and_snap_position(x, y, w, h, rect, SNAP_PX)
         elif not is_position_visible(x, y, w, h):
             return
-        self.x, self.y = x, y
-        save_state(x=x, y=y)
+        self._remember_position(x, y)
+
+    def _remember_position(self, win_x, win_y, save: bool = True) -> None:
+        """창 왼쪽 위 좌표를 '계산기 왼쪽 위' 좌표로 바꿔 기억한다.
+
+        사이드바를 펼치면 창은 왼쪽으로 넓어지므로, 그대로 저장하면 다음에
+        접힌 상태로 열 때 계산기가 사이드바 폭만큼 왼쪽에 붙어 버린다.
+        """
+        offset = TRIAL_PANEL_WIDTH if self.panel_open else 0
+        try:
+            self.x = int(win_x) + offset
+            self.y = int(win_y)
+        except (TypeError, ValueError):
+            return
+        if save:
+            save_state(x=self.x, y=self.y)
+
+    def set_trials_panel(self, open_panel=None) -> dict:
+        """체험 관리 사이드바를 펼치거나 접는다(오른쪽 끝 고정).
+
+        펼칠 때는 pywebview 의 FixPoint.EAST 리사이즈를 써서 창 이동과 크기 변경이
+        한 번의 SetWindowPos 로 끝나게 한다(계산기가 흔들리지 않는다).
+        """
+        want = (not self.panel_open) if open_panel is None else bool(open_panel)
+        window = self.window
+        if window is None:
+            self.panel_open = want
+            return {"ok": False, "open": want}
+        if want == self.panel_open:
+            w, h = self._window_size()
+            return {"ok": True, "open": want, "width": w, "height": h}
+        try:
+            x, y = _as_screen_int(window.x), _as_screen_int(window.y)
+        except Exception:
+            x = y = None
+        if x is None or y is None or x <= MINIMIZED_COORD or y <= MINIMIZED_COORD:
+            return {"ok": False, "open": self.panel_open}
+        w, h = self._window_size()
+        rect = self._work_rect(x, y, w, h)
+        bounds = panel_geometry(x, y, w, h, TRIAL_PANEL_WIDTH, want, rect)
+        if bounds is None:
+            return {"ok": False, "open": self.panel_open}
+        nx, ny, nw, nh = bounds
+
+        ok = self._resize_from_right(nw, nh)
+        if not ok:
+            return {"ok": False, "open": self.panel_open}
+        # 오른쪽 끝을 고정해 리사이즈했으니 x 는 자동으로 따라온다. 작업 영역에
+        # 걸려 오른쪽으로 밀어야 하는 경우(모니터 왼쪽 끝)만 따로 옮긴다.
+        try:
+            cx, cy = _as_screen_int(window.x), _as_screen_int(window.y)
+        except Exception:
+            cx, cy = None, None
+        if (cx, cy) != (nx, ny):
+            try:
+                window.move(int(nx), int(ny))
+                cx, cy = nx, ny
+            except Exception:
+                pass
+
+        self.panel_open = want
+        self._remember_position(cx if cx is not None else nx, cy if cy is not None else ny)
+        return {"ok": True, "open": want, "width": nw, "height": nh}
+
+    def _resize_from_right(self, width: int, height: int) -> bool:
+        """오른쪽 끝을 고정한 채 창 크기를 바꾼다(실패하면 왼쪽 고정으로 대신한다)."""
+        window = self.window
+        if window is None:
+            return False
+        try:
+            from webview.window import FixPoint
+
+            window.resize(int(width), int(height), FixPoint.EAST | FixPoint.NORTH)
+            return True
+        except Exception:
+            pass
+        try:
+            window.resize(int(width), int(height))
+            return True
+        except Exception:
+            return False
 
     def apply_on_top(self, value: bool) -> bool:
         self.always_on_top = bool(value)
@@ -871,6 +1001,56 @@ class Api:
     def get_window_state(self):
         return {"always_on_top": self._widget.always_on_top}
 
+    # 1회 체험 관리 ---------------------------------------------------
+    def set_trials_panel(self, open_panel=None):
+        """사이드바 펼치기/접기. 인자를 주지 않으면 지금 상태의 반대로 토글한다."""
+        return self._widget.set_trials_panel(open_panel)
+
+    def trials_list(self):
+        store = trials.TrialStore()
+        try:
+            items = store.load()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"체험 기록을 불러오지 못했습니다. ({exc})"}
+        return {
+            "ok": True,
+            "trials": trials.view_list(items),
+            "counts": trials.summarize(items),
+            "today": trials.today_iso(),
+        }
+
+    def trials_save(self, payload=None):
+        store = trials.TrialStore()
+        try:
+            store.upsert(payload or {})
+        except trials.TrialError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"저장하지 못했습니다. ({exc})"}
+        return {"ok": True, "trials": trials.view_list(store.load())}
+
+    def trials_delete(self, payload=None):
+        trial_id = str((payload or {}).get("id") or "")
+        store = trials.TrialStore()
+        try:
+            removed = store.remove(trial_id)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"삭제하지 못했습니다. ({exc})"}
+        if not removed:
+            return {"ok": False, "error": "삭제할 체험 기록을 찾지 못했습니다."}
+        return {"ok": True, "trials": trials.view_list(store.load())}
+
+    def trials_toggle(self, payload=None):
+        payload = payload or {}
+        store = trials.TrialStore()
+        try:
+            store.toggle(str(payload.get("id") or ""), str(payload.get("field") or ""))
+        except trials.TrialError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"변경하지 못했습니다. ({exc})"}
+        return {"ok": True, "trials": trials.view_list(store.load())}
+
     def check_update(self):
         return check_update()
 
@@ -975,6 +1155,40 @@ def work_area_check() -> bool:
     return right > left and bottom > top
 
 
+def trials_check() -> bool:
+    """체험 기록 저장·정렬·앱글·필터가 이 환경에서 실제로 도는지 확인한다(--selftest).
+
+    패키징한 exe 안에서도 trials.json 쓰기 경로·정렬·토글이 살아 있는지 본다.
+    """
+    import tempfile
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = trials.TrialStore(os.path.join(tmp, "trials.json"))
+            old = store.upsert(
+                {"kind": "personal", "name": "정하은", "date": "2026-12-07", "time": "11:00", "phone": "010-7740-1290"}
+            )
+            new = store.upsert(
+                {"kind": "group", "name": "박민서", "date": "2026-12-09", "time": "19:00"}
+            )
+            if [t["name"] for t in store.load()] != ["박민서", "정하은"]:
+                return False
+            store.toggle(old["id"], "paid")
+            store.toggle(old["id"], "status")
+            saved = store.get(old["id"])
+            if not saved or not saved["paid"] or saved["status"] != trials.STATUS_REGISTERED:
+                return False
+            if trials.today_count(store.load(), today="2026-12-07") != 1:
+                return False
+            unpaid = trials.filter_trials(store.load(), status=trials.FILTER_UNPAID, today="2026-12-07")
+            if [t["name"] for t in unpaid] != ["박민서"]:
+                return False
+            store.remove(new["id"])
+            return len(store.load()) == 1
+    except Exception:
+        return False
+
+
 def selftest(strict: bool = False) -> int:
     from datetime import date
 
@@ -1006,8 +1220,17 @@ def selftest(strict: bool = False) -> int:
             for name in (
                 "presets", "date_calc", "refund_calc", "copy", "get_window_state",
                 "set_on_top", "minimize", "close", "check_update", "open_release", "version",
+                "set_trials_panel", "trials_list", "trials_save", "trials_delete", "trials_toggle",
             )
         ),
+        # 1회 체험 관리 사이드바: 오른쪽 끝을 고정한 펼침·접힘과 화면 안 클램프.
+        "사이드바 펼침·접힘": (
+            panel_geometry(1000, 300, 342, 478, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (364, 300, 978, 478)
+            and panel_geometry(364, 300, 978, 478, TRIAL_PANEL_WIDTH, False, (0, 0, 1920, 1040)) == (1000, 300, 342, 478)
+            and panel_geometry(100, 300, 342, 478, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (0, 300, 978, 478)
+            and panel_geometry(1900, 300, 342, 478, TRIAL_PANEL_WIDTH, True, (0, 0, 1920, 1040)) == (942, 300, 978, 478)
+        ),
+        "체험 관리 저장": trials_check(),
         "Api public 속성 없음": api_has_no_public_attributes(),
         # 윈도우에서는 실제 모니터 작업 영역을 읽어야 한다(다른 OS 는 None 이 정상).
         "작업 영역 조회": work_area_check(),

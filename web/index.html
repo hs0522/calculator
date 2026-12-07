@@ -16,11 +16,14 @@
   [hidden]{display:none !important;}
   html,body{height:100%;margin:0;}
   body{
+    display:flex; align-items:stretch;
     background:var(--bg); color:var(--ink); overflow:hidden; user-select:none;
     box-shadow:inset 0 0 0 1px #E9EBF2;
     font-family:"Pretendard","Noto Sans CJK KR","Malgun Gothic","Apple SD Gothic Neo","Segoe UI",system-ui,-apple-system,sans-serif;
     font-size:12px; line-height:1.45; -webkit-font-smoothing:antialiased;
   }
+  /* 계산기 본체는 폭을 고정해 두고, 사이드바가 왼쪽에 붙는다 */
+  .calc{position:relative; flex:0 0 342px; width:342px; height:100%; overflow:hidden;}
   /* ---------- 상단 미니 헤더 (드래그 영역) ---------- */
   .bar{
     height:40px; display:flex; align-items:center; gap:5px; padding:0 6px 0 12px;
@@ -30,7 +33,7 @@
     margin:0; font-size:12px; font-weight:700; letter-spacing:-.02em; white-space:nowrap;
     overflow:hidden; text-overflow:ellipsis;
   }
-  .drag{flex:1 1 auto; min-width:0; height:100%; display:flex; align-items:center; -webkit-app-region:drag;}
+  .drag{flex:1 1 auto; min-width:26px; height:100%; display:flex; align-items:center; -webkit-app-region:drag;}
   .seg{
     display:flex; gap:2px; padding:3px; background:#ECEEF4; border-radius:999px;
     margin-left:auto; -webkit-app-region:no-drag;
@@ -202,15 +205,239 @@
   .toast{
     position:fixed; left:50%; bottom:14px; transform:translate(-50%,6px); background:#1C1D24; color:#fff;
     font-size:10.5px; font-weight:600; padding:7px 13px; border-radius:999px; opacity:0; pointer-events:none;
-    transition:opacity .16s,transform .16s; z-index:9;
+    transition:opacity .16s,transform .16s; z-index:9; white-space:nowrap; max-width:92%;
+    overflow:hidden; text-overflow:ellipsis;
   }
   .toast.is-shown{opacity:1; transform:translate(-50%,0);}
+  .toast.is-error{background:#C63B44;}
+
+  /* ---------- 현재 시간 탭 ---------- */
+  main > .clockface{
+    flex:1 1 auto; width:100%; min-height:0; justify-content:center; align-items:center;
+    text-align:center; padding:20px 18px; gap:0;
+  }
+  .clock-date{margin:0; font-size:12.5px; font-weight:700; color:var(--label); letter-spacing:-.01em;}
+  .clock-time{
+    margin:8px 0 0; font-size:47px; font-weight:800; letter-spacing:-.045em; line-height:1.02;
+    font-variant-numeric:tabular-nums; color:var(--ink);
+  }
+  .clock-time .sec{color:var(--accent);}
+  .clock-note{margin:10px 0 0; font-size:10px; color:var(--muted2);}
+
+  /* ---------- 1회 체험 관리 사이드바 (왼쪽으로 쓱 펼쳐짐) ---------- */
+  .tpanel{
+    position:relative; flex:0 0 636px; width:636px; height:100%; min-width:0;
+    display:flex; flex-direction:column; gap:7px; padding:11px 12px 12px;
+    background:var(--bg); border-right:1px solid #E9EBF2;
+  }
+  .tpanel.is-entering > *{animation:panelIn .18s ease-out both;}
+  .tpanel.is-entering > *:nth-child(2){animation-delay:.02s;}
+  .tpanel.is-entering > *:nth-child(3){animation-delay:.04s;}
+  @keyframes panelIn{from{opacity:0; transform:translateX(-12px);} to{opacity:1; transform:none;}}
+
+  /* 입력 폼: 5열 2줄 + 오른쪽 저장/취소 */
+  .tform{
+    display:flex; gap:12px; align-items:stretch; padding:7px; background:#fff;
+    border:1px solid #DFE2FA; border-radius:14px; box-shadow:0 1px 2px rgba(23,24,28,.03);
+  }
+  .tform-rows{flex:1 1 auto; min-width:0; display:grid; gap:6px;}
+  .tline{display:grid; gap:6px; min-width:0;}
+  .tline.r1{grid-template-columns:2fr 3fr 2fr 3fr 2fr;}
+  .tline.r2{grid-template-columns:3fr 3fr 6fr;}
+  .fld{
+    width:100%; min-width:0; height:31px; border:1px solid #E3E6EE; border-radius:9px; background:#fff;
+    padding:0 9px; font:inherit; font-size:11px; color:var(--ink); outline:none;
+    transition:border-color .12s,box-shadow .12s;
+  }
+  .fld::placeholder{color:#B7BAC6; font-size:10.5px;}
+  .fld:focus{border-color:var(--accent); box-shadow:0 0 0 3px rgba(91,95,233,.12);}
+  .fld:disabled{background:#F7F8FC; color:#B0B3BE;}
+  select.fld{
+    appearance:none; -webkit-appearance:none; cursor:pointer; padding-right:20px;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 16 16' fill='none' stroke='%238A8D99' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M4 6.4 8 10.4l4-4'/></svg>");
+    background-repeat:no-repeat; background-position:right 8px center;
+  }
+  .fld.dt{padding-right:6px; font-size:10.5px;}
+  .fld.tm{
+    padding-right:21px; font-size:10.5px; font-variant-numeric:tabular-nums;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23A7AAB5' stroke-width='1.5' stroke-linecap='round'><circle cx='8' cy='8' r='5.6'/><path d='M8 5.2V8l2 1.2'/></svg>");
+    background-repeat:no-repeat; background-position:right 7px center;
+  }
+  .tform-actions{flex:0 0 56px; display:flex; flex-direction:column; gap:6px;}
+  .tbtn{
+    height:31px; padding:0 8px; border:0; border-radius:999px; font:inherit; font-size:11px;
+    font-weight:700; cursor:pointer; white-space:nowrap; transition:background .12s,box-shadow .12s,color .12s;
+  }
+  .tbtn.primary{background:var(--accent); color:#fff; box-shadow:0 3px 10px rgba(91,95,233,.26);}
+  .tbtn.primary:hover{background:var(--accent-dark);}
+  .tbtn.soft{background:var(--track); color:#4A4E5A;}
+  .tbtn.soft:hover{background:#E8EAF2; color:var(--ink);}
+
+  /* 필터 줄 + 검색 */
+  .tfilters{display:flex; align-items:center; gap:4px; flex:0 0 auto; min-width:0;}
+  .fchip{
+    flex:0 0 auto; height:25px; padding:0 9px; border:1px solid #E3E6EE; border-radius:999px; background:#fff;
+    font:inherit; font-size:10.5px; font-weight:600; color:#5A5F6E; cursor:pointer; white-space:nowrap;
+    transition:background .12s,color .12s,border-color .12s;
+  }
+  .fchip:hover{border-color:#CFD2E0; color:var(--ink);}
+  .fchip.is-active{background:#1B1D26; border-color:#1B1D26; color:#fff;}
+  .fchip .cnt{font-variant-numeric:tabular-nums;}
+  .vline{flex:0 0 1px; width:1px; height:16px; background:#DFE1EA; margin:0 3px;}
+  .tsearch{position:relative; margin-left:auto; flex:0 1 190px; min-width:104px; display:flex; align-items:center;}
+  .tsearch input{
+    width:100%; height:25px; border:1px solid #E3E6EE; border-radius:999px; background:#fff;
+    padding:0 10px 0 26px; font:inherit; font-size:10.5px; color:var(--ink); outline:none;
+  }
+  .tsearch input::placeholder{color:#B7BAC6;}
+  .tsearch input:focus{border-color:var(--accent); box-shadow:0 0 0 3px rgba(91,95,233,.10);}
+  .tsearch input::-webkit-search-cancel-button{-webkit-appearance:none;}
+  .tsearch svg{position:absolute; left:9px; width:12px; height:12px; color:#A7AAB5; pointer-events:none;}
+
+  /* 1px 열린 표 */
+  .ttable{
+    position:relative; flex:1 1 auto; min-height:0; display:flex; flex-direction:column;
+    background:#fff; border:1px solid var(--line); border-radius:14px; overflow:hidden;
+    box-shadow:var(--shadow);
+  }
+  .thead,.trow{
+    display:grid; align-items:center; padding:0 6px;
+    grid-template-columns:72px 44px 104px 46px 60px 52px 46px minmax(56px,1fr) 26px;
+  }
+  .thead{flex:0 0 auto; height:29px; background:#F7F8FB; border-bottom:1px solid var(--line);}
+  .th{font-size:9.5px; font-weight:700; color:#8A8D99; text-align:center; letter-spacing:-.02em; white-space:nowrap;}
+  .th.memo{text-align:left; padding-left:5px;}
+  .tbody{flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; scrollbar-width:thin;}
+  .tbody::-webkit-scrollbar{width:4px;}
+  .tbody::-webkit-scrollbar-thumb{background:#DFE1EA; border-radius:4px;}
+  .trow{min-height:43px; border-top:1px solid #F2F3F7; cursor:pointer; transition:background .12s;}
+  .tbody .trow:first-child{border-top:0;}
+  .trow:hover{background:#FAFBFF;}
+  .trow.is-today{background:#F4F5FE;}
+  .trow.is-today:hover{background:#EFF1FD;}
+  .trow.is-editing{background:#EEF0FE; box-shadow:inset 2px 0 0 var(--accent);}
+  .c{min-width:0; display:flex; align-items:center; justify-content:center; overflow:hidden;}
+  .c-date{gap:4px; font-variant-numeric:tabular-nums;}
+  .c-date b{font-size:11px; font-weight:700; color:var(--ink); letter-spacing:-.02em;}
+  .c-date span{font-size:9.5px; color:#9A9DA7;}
+  .trow.is-today .c-date b{color:#4F46E5;}
+  .c-name{flex-direction:column; gap:0; line-height:1.25;}
+  .c-name b{font-size:10.5px; font-weight:700; color:var(--ink); max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .c-name span{font-size:9px; color:#9A9DA7; font-variant-numeric:tabular-nums;}
+  .c-staff{font-size:10px; color:#4A4E5A; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .c-memo{
+    display:block; text-align:left; padding-left:5px; font-size:9.5px; color:#6B6F7C;
+    line-height:43px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .c-del{justify-content:center;}
+  .badge{
+    display:inline-flex; align-items:center; justify-content:center; height:19px; padding:0 8px;
+    border:0; border-radius:999px; font:inherit; font-size:9.5px; font-weight:700; letter-spacing:-.02em;
+    white-space:nowrap; background:#F1F2F6; color:#7A7E8C;
+  }
+  .badge.act{cursor:pointer; transition:filter .12s,box-shadow .12s;}
+  .badge.act:hover{filter:brightness(.97); box-shadow:0 0 0 2px rgba(91,95,233,.12);}
+  .b-personal{background:#EEEFFE; color:#5B5FE9;}
+  .b-group{background:#E7F7EE; color:#1E9E62;}
+  .b-paid-no{background:#FFF3E2; color:#C57A16;}
+  .b-paid-yes{background:#E7F7EE; color:#1E9E62;}
+  .b-st-pre{background:#F1F2F6; color:#7A7E8C;}
+  .b-st-registered{background:#EAE9FD; color:#5B5FE9;}
+  .b-st-thinking{background:#F3F1FB; color:#6F6A8C;}
+  .b-st-none{background:#F1F2F6; color:#7A7E8C;}
+  .del{
+    width:20px; height:20px; border:0; border-radius:999px; background:transparent; color:#C2C5CF;
+    font:inherit; font-size:11px; line-height:1; cursor:pointer; display:grid; place-items:center;
+    transition:background .12s,color .12s;
+  }
+  .del:hover{background:#FDECEE; color:var(--danger);}
+  .del.is-armed{background:var(--danger); color:#fff;}
+  .tempty{
+    position:absolute; left:0; right:0; top:29px; bottom:0; display:grid; place-items:center;
+    font-size:10.5px; color:#A7AAB5; pointer-events:none;
+  }
+
+  /* 사이드바 열기·닫기 핸들 */
+  .thandle{
+    position:absolute; z-index:6; top:50%; transform:translateY(-50%); width:13px; height:46px;
+    border:1px solid #E3E6EE; background:#fff; color:#9A9DA7; padding:0; cursor:pointer;
+    display:grid; place-items:center; border-radius:0 8px 8px 0;
+    box-shadow:0 2px 6px rgba(23,24,28,.08);
+    transition:color .12s,border-color .12s,box-shadow .12s;
+  }
+  .thandle svg{width:8px; height:8px; display:block;}
+  .thandle:hover{color:var(--accent); border-color:#CFD2F5; box-shadow:0 3px 9px rgba(91,95,233,.18);}
+  #t-open{left:0;}
+  #t-close{right:-7px; width:14px;}
+  body.is-open #t-open{display:none;}
 </style>
 </head>
 <body>
+  <aside class="tpanel" id="tpanel" hidden>
+    <form class="tform" id="tform" autocomplete="off" novalidate>
+      <div class="tform-rows">
+        <div class="tline r1">
+          <select class="fld" id="t-kind" aria-label="구분">
+            <option value="personal">개인레슨</option>
+            <option value="group">그룹레슨</option>
+          </select>
+          <input class="fld" id="t-instructor" maxlength="20" placeholder="강사명" aria-label="강사명">
+          <input class="fld" id="t-manager" maxlength="20" placeholder="담당자" aria-label="담당자">
+          <input class="fld dt" id="t-date" type="date" aria-label="체험 날짜">
+          <input class="fld tm" id="t-time" inputmode="numeric" maxlength="5" placeholder="15:00" aria-label="체험 시간">
+        </div>
+        <div class="tline r2">
+          <input class="fld" id="t-name" maxlength="30" placeholder="이름" aria-label="이름">
+          <input class="fld" id="t-phone" inputmode="numeric" maxlength="13" placeholder="휴대폰번호 (숫자만)" aria-label="휴대폰번호">
+          <input class="fld" id="t-memo" maxlength="120" placeholder="비고" aria-label="비고">
+        </div>
+      </div>
+      <div class="tform-actions">
+        <button class="tbtn primary" id="t-save" type="submit">저장</button>
+        <button class="tbtn soft" id="t-cancel" type="button">취소</button>
+      </div>
+    </form>
+
+    <div class="tfilters">
+      <button class="fchip" type="button" data-kind="personal">개인레슨</button>
+      <button class="fchip" type="button" data-kind="group">그룹레슨</button>
+      <span class="vline"></span>
+      <button class="fchip is-active" type="button" data-status="all">전체</button>
+      <button class="fchip" type="button" data-status="today">오늘예정 <span class="cnt" id="t-today">0</span></button>
+      <button class="fchip" type="button" data-status="unpaid">미입금</button>
+      <button class="fchip" type="button" data-status="unregistered">미등록</button>
+      <label class="tsearch">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7.2" cy="7.2" r="4.4"/><path d="M10.5 10.5 13.4 13.4"/></svg>
+        <input id="t-search" type="search" placeholder="이름 또는 전화번호로 검색" aria-label="검색">
+      </label>
+    </div>
+
+    <div class="ttable">
+      <div class="thead">
+        <span class="th">체험일시</span>
+        <span class="th">구분</span>
+        <span class="th">이름 · 연락처</span>
+        <span class="th">입금</span>
+        <span class="th">등록</span>
+        <span class="th">담당강사</span>
+        <span class="th">담당자</span>
+        <span class="th memo">비고</span>
+        <span class="th"></span>
+      </div>
+      <div class="tbody" id="t-body"></div>
+      <div class="tempty" id="t-empty" hidden>표시할 체험 기록이 없습니다</div>
+    </div>
+
+    <button class="thandle" id="t-close" type="button" title="체험 관리 접기" aria-label="체험 관리 접기">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.4 10.8 8l-4.6 4.6"/></svg>
+    </button>
+  </aside>
+
+  <div class="calc" id="calc">
   <header class="bar" id="dragbar">
-    <div class="drag pywebview-drag-region"><h1>필라테스 계산기</h1></div>
+    <div class="drag pywebview-drag-region" title="창 이동"></div>
     <nav class="seg">
+      <button class="seg-btn" data-tab="clock" type="button">현재시간</button>
       <button class="seg-btn is-active" data-tab="date" type="button">만료일</button>
       <button class="seg-btn" data-tab="refund" type="button">환불</button>
     </nav>
@@ -229,6 +456,11 @@
   </header>
 
   <main id="main" class="is-date">
+    <section class="result clockface" id="panel-clock" hidden>
+      <p class="clock-date" id="clock-date">—</p>
+      <p class="clock-time"><span id="clock-hm">00:00</span><span class="sec" id="clock-sec">:00</span></p>
+    </section>
+
     <section class="result" id="result-panel">
       <div class="hero">
         <p class="rlabel" id="r-label">만료일</p>
@@ -317,6 +549,10 @@
       </div>
     </section>
   </main>
+  <button class="thandle" id="t-open" type="button" title="체험 관리 펼치기" aria-label="체험 관리 펼치기">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 3.4 5.2 8l4.6 4.6"/></svg>
+  </button>
+  </div>
   <div class="toast" id="toast">복사했습니다</div>
 
 <script>
@@ -707,14 +943,32 @@
   }
 
   function refresh() {
-    if (tab === "date") refreshDate(); else refreshRefund();
+    if (tab === "date") refreshDate();
+    else if (tab === "refund") refreshRefund();
   }
 
   function showToast(text) {
     toastEl.textContent = text;
+    toastEl.classList.remove("is-error");
     toastEl.classList.add("is-shown");
     clearTimeout(toastEl._t);
     toastEl._t = setTimeout(() => toastEl.classList.remove("is-shown"), 1600);
+  }
+
+  // 현재시간 탭: 시:분:초 실시간 시계(1초마다, 다음 정각에 맞춰 스스로 보정한다).
+  const WEEKDAY_KO_LONG = ["일", "월", "화", "수", "목", "금", "토"];
+  function tickClock() {
+    const now = new Date();
+    const hm = $("clock-hm"), sec = $("clock-sec"), dateEl = $("clock-date");
+    if (hm && sec) {
+      hm.textContent = pad(now.getHours()) + ":" + pad(now.getMinutes());
+      sec.textContent = ":" + pad(now.getSeconds());
+    }
+    if (dateEl) {
+      dateEl.textContent = now.getFullYear() + "년 " + (now.getMonth() + 1) + "월 " + now.getDate() + "일 " +
+        WEEKDAY_KO_LONG[now.getDay()] + "요일";
+    }
+    setTimeout(tickClock, 1000 - (Date.now() % 1000) + 3);
   }
 
   // 예전 WebView2·권한 제한에서도 동작하는 클립보드 복사(숨은 textarea + execCommand).
@@ -765,7 +1019,11 @@
     const mainEl = $("main");
     mainEl.classList.toggle("is-date", next === "date");
     mainEl.classList.toggle("is-refund", next === "refund");
+    mainEl.classList.toggle("is-clock", next === "clock");
     document.querySelectorAll(".seg-btn").forEach((el) => el.classList.toggle("is-active", el.dataset.tab === next));
+    $("result-panel").hidden = next === "clock";
+    $("panel-clock").hidden = next !== "clock";
+    $("membership").hidden = next === "clock";
     $("panel-date").hidden = next !== "date";
     $("panel-refund").hidden = next !== "refund";
     dateBlock.hidden = next !== "date";
@@ -893,6 +1151,7 @@
 
   async function init() {
     bind();
+    tickClock();
     dStart.value = todayISO();
     // 내장 프리셋으로 즉시 화면을 그린다(브리지를 기다리지 않는다).
     PRESETS = localPresets().presets;
@@ -938,6 +1197,503 @@
   // 창 제어·업데이트 확인은 initWindowState 가 브리지를 짧게 기다렸다 붙으면 연결한다.
   window.addEventListener("pywebviewready", boot);
   document.addEventListener("DOMContentLoaded", () => { boot(); });
+})();
+</script>
+
+<script>
+/* 1회 체험 관리 사이드바.
+   - 앱(pywebview)에서는 %APPDATA%\PilatesCalc\trials.json (파이썬 브리지가 원자적으로 저장)
+   - 브라우저 미리보기(dev_server.py)에서는 같은 규칙으로 localStorage 에 저장한다. */
+(function () {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const panel = $("tpanel");
+  const form = $("tform");
+  const IN = {
+    kind: $("t-kind"), instructor: $("t-instructor"), manager: $("t-manager"),
+    date: $("t-date"), time: $("t-time"), name: $("t-name"), phone: $("t-phone"), memo: $("t-memo"),
+  };
+  const saveBtn = $("t-save"), cancelBtn = $("t-cancel");
+  const bodyEl = $("t-body"), emptyEl = $("t-empty"), todayEl = $("t-today"), searchEl = $("t-search");
+  const toastEl = $("toast");
+
+  const KIND_LBL = {personal: "개인", group: "그룹"};
+  const STATUS_CYCLE = ["pre", "registered", "thinking", "none"];
+  const STATUS_LBL = {pre: "체험전", registered: "등록완료", thinking: "고민중", none: "미등록"};
+  const LS_KEY = "pilates.trials.v1";
+  const MAX = {name: 30, memo: 120, staff: 20};
+
+  const state = {
+    all: [], kinds: [], status: "all", query: "",
+    editing: "", open: false, loaded: false, busy: false,
+    armed: "", armedTimer: 0,
+  };
+
+  // ---------- 공통 도우미 ----------
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const todayISO = () => {
+    const d = new Date();
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  };
+  const digits = (v) => String(v == null ? "" : v).replace(/\D/g, "");
+
+  function formatPhone(v) {
+    const d = digits(v);
+    if (d.length === 11) return d.slice(0, 3) + "-" + d.slice(3, 7) + "-" + d.slice(7);
+    if (d.length === 10) return d.slice(0, 3) + "-" + d.slice(3, 6) + "-" + d.slice(6);
+    return d;
+  }
+
+  function normalizeTime(v) {
+    const raw = String(v == null ? "" : v).trim();
+    if (!raw) return "";
+    const d = digits(raw);
+    if (!d) throw new Error("시간을 확인해 주세요.");
+    let h, m;
+    if (d.length <= 2) { h = Number(d); m = 0; }
+    else if (d.length <= 4) { h = Number(d.slice(0, d.length - 2)); m = Number(d.slice(-2)); }
+    else throw new Error("시간을 확인해 주세요.");
+    if (!(h >= 0 && h <= 23 && m >= 0 && m <= 59)) throw new Error("시간을 확인해 주세요.");
+    return pad2(h) + ":" + pad2(m);
+  }
+
+  const cleanText = (v, max) => String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, max);
+  const ESC_MAP = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ESC_MAP[c]);
+
+  function showToast(text, isError) {
+    if (!toastEl) return;
+    toastEl.textContent = text;
+    toastEl.classList.toggle("is-error", !!isError);
+    toastEl.classList.add("is-shown");
+    clearTimeout(toastEl._t);
+    toastEl._t = setTimeout(() => toastEl.classList.remove("is-shown"), 1600);
+  }
+
+  // ---------- 브리지 / 저장소 ----------
+  function bridge() {
+    const w = window.pywebview;
+    return (w && w.api && typeof w.api.trials_list === "function") ? w.api : null;
+  }
+
+  async function call(name, arg) {
+    const api = bridge();
+    if (!api) return null;
+    try {
+      return arg === undefined ? await api[name]() : await api[name](arg);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function readLocal() {
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      const data = raw ? JSON.parse(raw) : [];
+      return Array.isArray(data) ? data : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function writeLocal(items) {
+    try { localStorage.setItem(LS_KEY, JSON.stringify(items)); } catch (e) { /* 무시 */ }
+  }
+
+  function nowStamp() {
+    const d = new Date();
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + "T" +
+      pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+  }
+
+  const newId = () => "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+  // ---------- 미리보기용 로컬 저장(trials.py 와 같은 규칙) ----------
+  function localClean(p) {
+    const kind = p.kind === "group" ? "group" : "personal";
+    const name = cleanText(p.name, MAX.name);
+    if (!name) throw new Error("이름을 입력해 주세요.");
+    const date = String(p.date || "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("체험 날짜를 선택해 주세요.");
+    const time = normalizeTime(p.time);
+    const phone = digits(p.phone);
+    if (phone && phone.length !== 10 && phone.length !== 11) throw new Error("휴대폰번호를 확인해 주세요.");
+    return {
+      kind: kind, name: name, date: date, time: time, phone: phone,
+      instructor: kind === "group" ? "" : cleanText(p.instructor, MAX.staff),
+      manager: cleanText(p.manager, MAX.staff),
+      memo: cleanText(p.memo, MAX.memo),
+      paid: !!p.paid,
+      status: STATUS_CYCLE.indexOf(p.status) >= 0 ? p.status : "pre",
+    };
+  }
+
+  function localUpsert(p) {
+    const items = readLocal();
+    const clean = localClean(p);
+    if (p.id) {
+      const index = items.findIndex((t) => t.id === p.id);
+      if (index < 0) throw new Error("수정할 체험 기록을 찾지 못했습니다.");
+      const prev = items[index];
+      items[index] = Object.assign({}, prev, clean, {
+        id: prev.id, created_at: prev.created_at || nowStamp(), updated_at: nowStamp(),
+      });
+    } else {
+      items.push(Object.assign({}, clean, {id: newId(), created_at: nowStamp(), updated_at: nowStamp()}));
+    }
+    writeLocal(items);
+    return items;
+  }
+
+  // ---------- 정렬 · 필터 ----------
+  const sortKey = (t) => [t.date || "", t.time || "00:00", t.created_at || ""].join("|");
+
+  function visibleItems() {
+    const q = state.query.trim().toLowerCase();
+    const qd = digits(q);
+    let items = state.all.filter((t) => {
+      if (state.kinds.length && state.kinds.indexOf(t.kind) < 0) return false;
+      if (!q) return true;
+      const nameHit = String(t.name || "").toLowerCase().indexOf(q) >= 0;
+      const phoneHit = !!(qd && digits(t.phone).indexOf(qd) >= 0);
+      return nameHit || phoneHit;
+    });
+    const day = todayISO();
+    const counts = {today: items.filter((t) => t.date === day).length, total: items.length};
+    if (state.status === "today") items = items.filter((t) => t.date === day);
+    else if (state.status === "unpaid") items = items.filter((t) => !t.paid);
+    else if (state.status === "unregistered") items = items.filter((t) => t.status === "none");
+    // 위가 최신, 아래가 오래된 순
+    items = items.slice().sort((a, b) => sortKey(b).localeCompare(sortKey(a)));
+    return {items: items, counts: counts};
+  }
+
+  // ---------- 그리기 ----------
+  function rowHtml(t) {
+    const isToday = t.date === todayISO();
+    const md = String(t.date || "").slice(5).replace("-", ".");
+    const kind = t.kind === "group" ? "group" : "personal";
+    const st = STATUS_CYCLE.indexOf(t.status) >= 0 ? t.status : "pre";
+    const phone = t.phone_text || formatPhone(t.phone);
+    const cls = "trow" + (isToday ? " is-today" : "") + (t.id === state.editing ? " is-editing" : "");
+    return '<div class="' + cls + '" data-id="' + esc(t.id) + '">' +
+      '<div class="c c-date"><b>' + esc(md) + "</b>" + (t.time ? "<span>" + esc(t.time) + "</span>" : "") + "</div>" +
+      '<div class="c"><span class="badge b-' + kind + '">' + KIND_LBL[kind] + "</span></div>" +
+      '<div class="c c-name"><b>' + esc(t.name) + "</b>" + (phone ? "<span>" + esc(phone) + "</span>" : "") + "</div>" +
+      '<div class="c"><button type="button" class="badge act ' + (t.paid ? "b-paid-yes" : "b-paid-no") +
+        '" data-act="paid">' + (t.paid ? "완료" : "미입금") + "</button></div>" +
+      '<div class="c"><button type="button" class="badge act b-st-' + st + '" data-act="status">' +
+        STATUS_LBL[st] + "</button></div>" +
+      '<div class="c c-staff">' + esc(t.instructor || "—") + "</div>" +
+      '<div class="c c-staff">' + esc(t.manager || "—") + "</div>" +
+      '<div class="c c-memo">' + esc(t.memo || "") + "</div>" +
+      '<div class="c c-del"><button type="button" class="del' + (state.armed === t.id ? " is-armed" : "") +
+        '" data-act="del" aria-label="삭제">✕</button></div>' +
+      "</div>";
+  }
+
+  function render() {
+    if (!state.loaded) return;
+    const out = visibleItems();
+    if (todayEl) todayEl.textContent = String(out.counts.today);
+    bodyEl.innerHTML = out.items.map(rowHtml).join("");
+    if (emptyEl) emptyEl.hidden = out.items.length > 0;
+    panel.querySelectorAll("[data-kind]").forEach((el) => {
+      el.classList.toggle("is-active", state.kinds.indexOf(el.dataset.kind) >= 0);
+    });
+    panel.querySelectorAll("[data-status]").forEach((el) => {
+      el.classList.toggle("is-active", el.dataset.status === state.status);
+    });
+  }
+
+  // ---------- 입력 폼 ----------
+  function syncKindUI() {
+    const group = IN.kind.value === "group";
+    IN.instructor.disabled = group;
+    IN.instructor.placeholder = group ? "그룹레슨은 비워 둡니다" : "강사명";
+    if (group) IN.instructor.value = "";
+  }
+
+  function resetForm() {
+    state.editing = "";
+    form.reset();
+    IN.kind.value = "personal";
+    IN.date.value = todayISO();
+    IN.time.value = "10:00";
+    saveBtn.textContent = "저장";
+    syncKindUI();
+  }
+
+  function fillForm(t) {
+    state.editing = t.id;
+    IN.kind.value = t.kind === "group" ? "group" : "personal";
+    IN.instructor.value = t.instructor || "";
+    IN.manager.value = t.manager || "";
+    IN.date.value = t.date || "";
+    IN.time.value = t.time || "";
+    IN.name.value = t.name || "";
+    IN.phone.value = formatPhone(t.phone);
+    IN.memo.value = t.memo || "";
+    saveBtn.textContent = "수정";
+    syncKindUI();
+    render();
+    try { IN.name.focus(); } catch (e) { /* 무시 */ }
+  }
+
+  function fieldPayload() {
+    return {
+      kind: IN.kind.value,
+      instructor: IN.instructor.value,
+      manager: IN.manager.value,
+      date: IN.date.value,
+      time: IN.time.value,
+      name: IN.name.value,
+      phone: digits(IN.phone.value),
+      memo: IN.memo.value,
+    };
+  }
+
+  async function submitForm(event) {
+    if (event) event.preventDefault();
+    const payload = fieldPayload();
+    const editing = state.editing;
+    if (editing) {
+      const cur = state.all.find((t) => t.id === editing) || {};
+      payload.id = editing;
+      payload.paid = !!cur.paid;
+      payload.status = cur.status || "pre";
+    } else {
+      payload.paid = false;
+      payload.status = "pre";
+    }
+
+    if (bridge()) {
+      const out = await call("trials_save", payload);
+      if (!out || !out.ok) {
+        showToast((out && out.error) || "저장하지 못했습니다", true);
+        return;
+      }
+      state.all = out.trials || [];
+    } else {
+      try {
+        state.all = localUpsert(payload);
+      } catch (err) {
+        showToast((err && err.message) || "저장하지 못했습니다", true);
+        return;
+      }
+    }
+    resetForm();
+    render();
+    showToast(editing ? "수정했습니다" : "저장했습니다");
+    try { IN.name.focus(); } catch (e) { /* 무시 */ }
+  }
+
+  // ---------- 상태 토글 · 삭제 ----------
+  async function toggleField(id, field) {
+    const trial = state.all.find((t) => t.id === id);
+    if (!trial) return;
+    if (bridge()) {
+      const out = await call("trials_toggle", {id: id, field: field});
+      if (!out || !out.ok) {
+        showToast((out && out.error) || "변경하지 못했습니다", true);
+        return;
+      }
+      state.all = out.trials || [];
+    } else {
+      const items = readLocal();
+      const index = items.findIndex((t) => t.id === id);
+      if (index < 0) return;
+      if (field === "paid") items[index].paid = !items[index].paid;
+      else {
+        const at = STATUS_CYCLE.indexOf(items[index].status);
+        items[index].status = STATUS_CYCLE[(at + 1) % STATUS_CYCLE.length];
+      }
+      items[index].updated_at = nowStamp();
+      writeLocal(items);
+      state.all = items;
+    }
+    render();
+  }
+
+  async function armDelete(id) {
+    if (state.armed !== id) {
+      state.armed = id;
+      clearTimeout(state.armedTimer);
+      state.armedTimer = setTimeout(() => {
+        if (state.armed === id) { state.armed = ""; render(); }
+      }, 3000);
+      render();
+      showToast("한 번 더 누르면 삭제됩니다");
+      return;
+    }
+    clearTimeout(state.armedTimer);
+    state.armed = "";
+    if (bridge()) {
+      const out = await call("trials_delete", {id: id});
+      if (!out || !out.ok) {
+        showToast((out && out.error) || "삭제하지 못했습니다", true);
+        return;
+      }
+      state.all = out.trials || [];
+    } else {
+      const items = readLocal().filter((t) => t.id !== id);
+      writeLocal(items);
+      state.all = items;
+    }
+    if (state.editing === id) resetForm();
+    render();
+    showToast("삭제했습니다");
+  }
+
+  // ---------- 이벤트 ----------
+  form.addEventListener("submit", submitForm);
+
+  IN.kind.addEventListener("change", syncKindUI);
+
+  cancelBtn.addEventListener("click", () => {
+    resetForm();
+    render();
+  });
+
+  IN.time.addEventListener("input", () => {
+    const d = digits(IN.time.value).slice(0, 4);
+    if (d.length <= 2) IN.time.value = d;
+    else if (d.length === 3) IN.time.value = d.slice(0, 1) + ":" + d.slice(1);
+    else IN.time.value = d.slice(0, 2) + ":" + d.slice(2);
+  });
+
+  IN.time.addEventListener("blur", () => {
+    try {
+      if (IN.time.value.trim()) IN.time.value = normalizeTime(IN.time.value);
+    } catch (e) { /* 저장할 때 알려 준다 */ }
+  });
+
+  IN.phone.addEventListener("input", () => {
+    const el = IN.phone;
+    const caret = el.selectionStart == null ? el.value.length : el.selectionStart;
+    const before = digits(el.value.slice(0, caret)).length;
+    const text = formatPhone(digits(el.value).slice(0, 11));
+    el.value = text;
+    let pos = 0, seen = 0;
+    while (pos < text.length && seen < before) {
+      if (/\d/.test(text.charAt(pos))) seen += 1;
+      pos += 1;
+    }
+    try { el.setSelectionRange(pos, pos); } catch (e) { /* 무시 */ }
+  });
+
+  searchEl.addEventListener("input", () => {
+    state.query = searchEl.value;
+    render();
+  });
+
+  panel.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      resetForm();
+      render();
+    }
+  });
+
+  panel.addEventListener("click", async (event) => {
+    const handle = event.target.closest(".thandle");
+    if (handle) {
+      if (handle.id === "t-close") await setPanel(false);
+      return;
+    }
+
+    const chip = event.target.closest(".fchip");
+    if (chip) {
+      if (chip.dataset.kind) {
+        const kind = chip.dataset.kind;
+        const at = state.kinds.indexOf(kind);
+        if (at >= 0) state.kinds.splice(at, 1);
+        else state.kinds.push(kind);
+      } else if (chip.dataset.status) {
+        state.status = chip.dataset.status;
+      }
+      render();
+      return;
+    }
+
+    const actEl = event.target.closest("[data-act]");
+    if (actEl) {
+      event.stopPropagation();
+      const row = actEl.closest(".trow");
+      const id = row ? row.dataset.id : "";
+      if (!id) return;
+      const act = actEl.dataset.act;
+      if (act === "paid" || act === "status") await toggleField(id, act);
+      else if (act === "del") await armDelete(id);
+      return;
+    }
+
+    const row = event.target.closest(".trow");
+    if (row && row.dataset.id) {
+      const trial = state.all.find((t) => t.id === row.dataset.id);
+      if (trial) fillForm(trial);
+    }
+  });
+
+  // ---------- 열기 / 닫기 ----------
+  async function setPanel(open) {
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      if (bridge()) {
+        const out = await call("set_trials_panel", open);
+        if (!out || !out.ok) {
+          showToast("창을 펼치지 못했습니다", true);
+          return;
+        }
+      }
+      state.open = open;
+      panel.hidden = !open;
+      document.body.classList.toggle("is-open", open);
+      if (open) {
+        await load();
+        if (!state.editing) resetForm();
+        render();
+        panel.classList.remove("is-entering");
+        void panel.offsetWidth;
+        panel.classList.add("is-entering");
+        setTimeout(() => panel.classList.remove("is-entering"), 280);
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  $("t-open").addEventListener("click", () => setPanel(true));
+
+  // ---------- 시작 ----------
+  async function load() {
+    if (state.loaded) return;
+    if (bridge()) {
+      const out = await call("trials_list");
+      state.all = (out && out.ok && out.trials) ? out.trials : [];
+    } else {
+      state.all = readLocal();
+    }
+    state.loaded = true;
+  }
+
+  async function boot() {
+    // pywebview 는 api 객체를 늦게 채운다 → 잠깐 기다렸다가 목록을 미리 읽어 둔다.
+    const httpPreview = window.location.protocol.indexOf("http") === 0;
+    const tries = httpPreview ? 2 : 30;
+    for (let i = 0; i < tries && !bridge(); i += 1) await sleep(50);
+    await load();
+    resetForm();
+    render();
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+
+  // 테스트에서 상태를 들여다볼 수 있게 (읽기 전용)
+  window.__trials = {state: state, refresh: render};
 })();
 </script>
 </body>
