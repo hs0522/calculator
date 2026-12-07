@@ -211,18 +211,60 @@
   .toast.is-shown{opacity:1; transform:translate(-50%,0);}
   .toast.is-error{background:#C63B44;}
 
-  /* ---------- 현재 시간 탭 ---------- */
+  /* ---------- 현재 시간 탭: 위 시계 카드 + 아래 이번 달 미니 달력 ---------- */
   main > .clockface{
-    flex:1 1 auto; width:100%; min-height:0; justify-content:center; align-items:center;
-    text-align:center; padding:20px 18px; gap:0;
+    flex:1 1 auto; width:100%; min-height:0; display:flex; flex-direction:column; gap:8px;
+    text-align:center; padding:0;
   }
-  .clock-date{margin:0; font-size:12.5px; font-weight:700; color:var(--label); letter-spacing:-.01em;}
+  /* 위 카드: 커진 날짜·요일과 시계 */
+  .clock-card{
+    flex:0 0 auto; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:var(--card); border:1px solid var(--line); border-radius:15px; box-shadow:var(--shadow);
+    padding:13px 10px 14px;
+  }
+  .clock-date{
+    margin:0; font-size:20px; font-weight:700; letter-spacing:-.03em; line-height:1.2;
+    color:#4A4E5A; white-space:nowrap;
+  }
   .clock-time{
-    margin:8px 0 0; font-size:47px; font-weight:800; letter-spacing:-.045em; line-height:1.02;
-    font-variant-numeric:tabular-nums; color:var(--ink);
+    margin:7px 0 0; font-size:50px; font-weight:800; letter-spacing:-.045em; line-height:1.0;
+    font-variant-numeric:tabular-nums; color:var(--ink); white-space:nowrap;
   }
   .clock-time .sec{color:var(--accent);}
-  .clock-note{margin:10px 0 0; font-size:10px; color:var(--muted2);}
+
+  /* 아래 카드: 이번 달 미니 달력 (남는 높이를 6주가 똑같이 나눠 쓴다) */
+  .cal-card{
+    flex:1 1 auto; min-height:0; display:flex; flex-direction:column; gap:5px;
+    background:var(--card); border:1px solid var(--line); border-radius:15px; box-shadow:var(--shadow);
+    padding:10px 9px 9px;
+  }
+  .cal-top{flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:6px; padding:0 2px 0 4px;}
+  .cal-title{font-size:12.5px; font-weight:700; letter-spacing:-.025em; color:var(--ink); font-variant-numeric:tabular-nums;}
+  .cal-ctl{display:flex; align-items:center; gap:3px;}
+  .cal-btn{
+    border:0; background:var(--track); color:#5A5F6E; height:22px; min-width:22px; padding:0 5px;
+    border-radius:7px; font:inherit; font-size:13px; font-weight:600; line-height:1; cursor:pointer;
+    display:grid; place-items:center; transition:background .12s,color .12s;
+  }
+  .cal-btn:hover{background:#E8EAF2; color:var(--ink);}
+  .cal-btn.is-today{padding:0 8px; font-size:10px; font-weight:700; color:var(--accent-dark); background:var(--accent-tint);}
+  .cal-btn.is-today:hover{background:#E5E6FD;}
+  .cal-week, .cal-grid{display:grid; grid-template-columns:repeat(7,1fr);}
+  .cal-week span{display:grid; place-items:center; height:15px; font-size:9.5px; font-weight:700; color:var(--muted);}
+  .cal-week .su{color:#D9555C;}
+  .cal-week .sa{color:#5B7BD5;}
+  .cal-grid{flex:1 1 auto; min-height:0; grid-auto-rows:1fr;}
+  .cal-day{
+    display:grid; place-items:center; min-height:0; font-size:13.5px; font-weight:600;
+    color:var(--ink); font-variant-numeric:tabular-nums; letter-spacing:-.01em;
+  }
+  .cal-day .n{display:grid; place-items:center; width:28px; height:28px; border-radius:999px;}
+  .cal-day.is-sun{color:#D9555C;}
+  .cal-day.is-sat{color:#5B7BD5;}
+  .cal-day.is-out{color:#C9CCD6; font-weight:500;}
+  .cal-day.is-today .n{background:var(--accent); color:#fff; font-weight:700; box-shadow:0 3px 9px rgba(91,95,233,.32);}
+  /* 다른 달을 보는 중에는 오늘을 원 대신 인디고 숫자로만 표시한다 */
+  .cal-day.is-out.is-today .n{background:transparent; color:var(--accent); box-shadow:none;}
 
   /* ---------- 1회 체험 관리 사이드바 (왼쪽으로 쓱 펼쳐짐) ---------- */
   .tpanel{
@@ -456,9 +498,23 @@
   </header>
 
   <main id="main" class="is-date">
-    <section class="result clockface" id="panel-clock" hidden>
-      <p class="clock-date" id="clock-date">—</p>
-      <p class="clock-time"><span id="clock-hm">00:00</span><span class="sec" id="clock-sec">:00</span></p>
+    <section class="clockface" id="panel-clock" hidden>
+      <div class="clock-card">
+        <p class="clock-date" id="clock-date">—</p>
+        <p class="clock-time"><span id="clock-hm">00:00</span><span class="sec" id="clock-sec">:00</span></p>
+      </div>
+      <div class="cal-card">
+        <div class="cal-top">
+          <span class="cal-title" id="cal-title">—</span>
+          <div class="cal-ctl">
+            <button class="cal-btn" id="cal-prev" type="button" aria-label="이전 달">‹</button>
+            <button class="cal-btn is-today" id="cal-today" type="button">오늘</button>
+            <button class="cal-btn" id="cal-next" type="button" aria-label="다음 달">›</button>
+          </div>
+        </div>
+        <div class="cal-week"><span class="su">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="sa">토</span></div>
+        <div class="cal-grid" id="cal-grid"></div>
+      </div>
     </section>
 
     <section class="result" id="result-panel">
@@ -957,6 +1013,53 @@
 
   // 현재시간 탭: 시:분:초 실시간 시계(1초마다, 다음 정각에 맞춰 스스로 보정한다).
   const WEEKDAY_KO_LONG = ["일", "월", "화", "수", "목", "금", "토"];
+  let calCursor = null;   // 달력이 보여 주는 달의 1일
+  let calSnap = "";       // 같은 달·같은 날이면 다시 그리지 않는다
+
+  function calendarMonth() {
+    if (!calCursor) {
+      const n = new Date();
+      calCursor = new Date(n.getFullYear(), n.getMonth(), 1);
+    }
+    return calCursor;
+  }
+
+  // 이번 달 미니 달력: 6주(42칸)를 항상 똑같은 크기로 채우고, 이웃 달 날짜는 흐리게 둔다.
+  function renderCalendar(force) {
+    const grid = $("cal-grid"), title = $("cal-title");
+    if (!grid || !title) return;
+    const base = calendarMonth();
+    const now = new Date();
+    const y = base.getFullYear(), m = base.getMonth();
+    const snap = y + "-" + m + "-" + now.toDateString();  // 자정이 지나면 '오늘' 표시를 다시 그린다
+    if (!force && snap === calSnap) return;
+    calSnap = snap;
+    const lead = new Date(y, m, 1).getDay();
+    let html = "";
+    for (let i = 0; i < 42; i += 1) {
+      const d = new Date(y, m, 1 - lead + i);
+      const wd = d.getDay();
+      const out = d.getMonth() !== m;
+      const isToday = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+      html += '<span class="cal-day' + (out ? " is-out" : "") + (wd === 0 ? " is-sun" : (wd === 6 ? " is-sat" : "")) +
+        (isToday ? " is-today" : "") + '"><span class="n">' + d.getDate() + "</span></span>";
+    }
+    grid.innerHTML = html;
+    title.textContent = y + "년 " + (m + 1) + "월";
+  }
+
+  function shiftCalendar(delta) {
+    const base = calendarMonth();
+    calCursor = new Date(base.getFullYear(), base.getMonth() + delta, 1);
+    renderCalendar(true);
+  }
+
+  function calendarToday() {
+    const n = new Date();
+    calCursor = new Date(n.getFullYear(), n.getMonth(), 1);
+    renderCalendar(true);
+  }
+
   function tickClock() {
     const now = new Date();
     const hm = $("clock-hm"), sec = $("clock-sec"), dateEl = $("clock-date");
@@ -968,6 +1071,7 @@
       dateEl.textContent = now.getFullYear() + "년 " + (now.getMonth() + 1) + "월 " + now.getDate() + "일 " +
         WEEKDAY_KO_LONG[now.getDay()] + "요일";
     }
+    renderCalendar();
     setTimeout(tickClock, 1000 - (Date.now() % 1000) + 3);
   }
 
@@ -1127,6 +1231,11 @@
     dStart.addEventListener("change", refreshDate);
     dStart.addEventListener("input", refreshDate);
     $("d-today").addEventListener("click", () => { dStart.value = todayISO(); refreshDate(); });
+
+    // 현재시간 탭 달력: 이전/다음 달 이동과 오늘 복귀
+    $("cal-prev").addEventListener("click", () => shiftCalendar(-1));
+    $("cal-next").addEventListener("click", () => shiftCalendar(1));
+    $("cal-today").addEventListener("click", calendarToday);
 
     rPaid.addEventListener("input", (e) => {
       const digits = e.target.value.replace(/[^\d]/g, "");
